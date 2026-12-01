@@ -99,12 +99,20 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
     expect(await rdp.evaluate(appConsole, 'browser.windows.getCurrent().then(w => w.type)')).toBe('popup');
     await app(`c.setup({ domain: ${JSON.stringify(service.origin)}, name: "Bob's Firefox" }).then(() => true)`);
     await poll('c.phase').toBe('online');
+    const browserInfo = await rdp.evaluate(appConsole, 'browser.runtime.getBrowserInfo()');
+    expect(Number.parseInt(browserInfo.version, 10)).toBeGreaterThanOrEqual(153);
+    expect(await rdp.evaluate(appConsole, 'typeof browser.userScripts.execute')).toBe('function');
+    console.log(
+      `Firefox extension qualification: ${browserInfo.version}; binary=${process.env.BANANABROWSE_FIREFOX_BINARY || firefox.executablePath()}`,
+    );
     await app('c.startPairing() || true');
     await poll('c.pairing?.state').toBe('waiting');
     const agent = await service.mcp();
     const pairing = agent.call('pair_browser', { code: await app('c.pairing.code') });
-    await poll('c.pairing?.proposal?.agent.name').toBe('Atlas');
-    await app('c.decidePairing(true) || true');
+    const pairingPrompt = await agent.nextPrompt();
+    expect(pairingPrompt.message).toContain("Bob's Firefox");
+    expect(await app('c.pairing?.proposal')).toBe(null);
+    pairingPrompt.respond({ action: 'accept', content: {} });
     const paired = await pairing;
     expect(paired).toMatchObject({ name: "Bob's Firefox", paired: true });
 
@@ -114,8 +122,11 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
       urls: [service.pageUrl],
       title: 'Firefox task',
     });
-    await poll('c.requests.size').toBe(1);
-    await app('c.approveSession([...c.requests.keys()][0]).then(() => true)');
+    const sessionPrompt = await agent.nextPrompt();
+    expect(sessionPrompt.message).toContain(service.pageUrl);
+    expect(sessionPrompt.requestedSchema.properties.close_on_completion.default).toBe(true);
+    expect(await app('c.sessions.size')).toBe(0);
+    sessionPrompt.respond({ action: 'accept', content: { close_on_completion: true } });
     const session = await requested;
     expect(session.tabs).toHaveLength(1);
     const tabId = session.tabs[0].tab_id;
@@ -136,7 +147,10 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
 
     const handoff = agent.call('request_handoff', { tab_id: tabId, instructions: 'Confirm the native fixture' });
     await poll('c.handoffs.size').toBe(1);
-    await app('c.decideHandoff([...c.handoffs.keys()][0], "done") || true');
+    const handoffPrompt = await agent.nextPrompt();
+    expect(handoffPrompt.message).toContain('Confirm the native fixture');
+    expect(await app('c.snapshot().handoffs[0].mcp_elicitation')).toBe(true);
+    handoffPrompt.respond({ action: 'accept', content: {} });
     expect(await handoff).toEqual({ state: 'completed', user_confirmed: true });
     await agent.call('report_progress', { session_id: session.session_id, message: 'Native Firefox halfway' });
     await poll('c.feed.some(entry => entry.description === "Native Firefox halfway")').toBe(true);
@@ -186,9 +200,11 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
     const tabCount = 'browser.tabs.query({}).then(tabs => tabs.length)';
     const before = await app(tabCount);
     const ending = agent.call('end_session', { session_id: session.session_id, close_tabs: true, description });
-    await poll('c.closures.size').toBe(1);
+    const closePrompt = await agent.nextPrompt();
+    expect(closePrompt.message).toContain('all tracked tabs');
+    expect(await app('c.closures.size')).toBe(0);
     expect(await app(tabCount)).toBe(before);
-    await app('c.decideClose([...c.closures.keys()][0], true) || true');
+    closePrompt.respond({ action: 'accept', content: {} });
     expect(await ending).toEqual({ session_id: session.session_id, ended: true, tabs_closed: true });
     await poll('c.sessions.size').toBe(0);
     await poll('browser.tabGroups.query({}).then(groups => groups.length)').toBe(0);

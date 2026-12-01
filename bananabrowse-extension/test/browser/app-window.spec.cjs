@@ -65,8 +65,10 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
     expect(code).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
     const agent = await service.mcp();
     const pairing = agent.call('pair_browser', { code });
-    await expect(app.getByRole('heading', { name: 'Pair with Atlas?' })).toBeVisible();
-    await app.getByRole('button', { name: 'Approve' }).click();
+    const pairingPrompt = await agent.nextPrompt();
+    expect(pairingPrompt.message).toContain("Bob's Chrome");
+    await expect(app.getByRole('heading', { name: 'Pair with Atlas?' })).toHaveCount(0);
+    pairingPrompt.respond({ action: 'accept', content: {} });
     const paired = await pairing;
     expect(paired).toMatchObject({ name: "Bob's Chrome", paired: true });
     expect(await agent.call('list_browsers')).toEqual([
@@ -83,10 +85,13 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
       urls: [service.pageUrl],
       title: 'Fixture task',
     });
-    await expect(app.getByRole('heading', { name: 'Atlas wants to open a session' })).toBeVisible();
-    await expect(app.getByText(/^Check the disposable fixture page/)).toBeVisible();
-    await expect(app.getByRole('checkbox', { name: /Close tabs created for this session/ })).toBeChecked();
-    await app.getByRole('button', { name: 'Approve' }).click();
+    const sessionPrompt = await agent.nextPrompt();
+    expect(sessionPrompt.message).toContain('Check the disposable fixture page');
+    expect(sessionPrompt.message).toContain(service.pageUrl);
+    expect(sessionPrompt.requestedSchema.properties.close_on_completion.default).toBe(true);
+    expect(await worker.evaluate(() => chrome.tabGroups.query({}).then((groups) => groups.length))).toBe(0);
+    await expect(app.getByRole('heading', { name: 'Atlas wants to open a session' })).toHaveCount(0);
+    sessionPrompt.respond({ action: 'accept', content: { close_on_completion: true } });
     const session = await requested;
     expect(session).toMatchObject({ state: 'attached', title: 'Fixture task' });
     expect(session.tabs).toHaveLength(1);
@@ -127,17 +132,18 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
       { id: group.id, url: `${service.pageUrl}login` },
     );
     await expect.poll(async () => (await agent.call('list_tabs', { session_id: session.session_id })).length).toBe(3);
-    // Closing waits for the user: "Keep open" leaves the tab; "Close tab" closes it.
+    // Explicit MCP consent replaces the local Close/Keep open controls.
     const keep = agent.call('close_tab', { tab_id: created.tab_id, description }).catch((error) => error);
-    await expect(app.getByRole('heading', { name: 'Atlas asks to close a tab' })).toBeVisible();
-    await app.getByRole('button', { name: 'Keep open' }).click();
+    const keepPrompt = await agent.nextPrompt();
+    expect(keepPrompt.message).toContain(created.tab_id);
+    await expect(app.getByRole('button', { name: 'Keep open' })).toHaveCount(0);
+    keepPrompt.respond({ action: 'decline' });
     expect(await keep).toMatchObject({ code: 'ACTION_DECLINED' });
     expect((await agent.call('list_tabs', { session_id: session.session_id })).map((tab) => tab.tab_id)).toContain(
       created.tab_id,
     );
     const closing = agent.call('close_tab', { tab_id: created.tab_id, description });
-    await expect(app.getByRole('heading', { name: 'Atlas asks to close a tab' })).toBeVisible();
-    await app.getByRole('button', { name: 'Close tab' }).click();
+    (await agent.nextPrompt()).respond({ action: 'accept', content: {} });
     expect(await closing).toEqual({ tab_id: created.tab_id, closed: true, session_ended: false });
     expect((await agent.call('list_tabs', { session_id: session.session_id })).map((tab) => tab.tab_id)).not.toContain(
       created.tab_id,
@@ -164,6 +170,10 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
         (error) => ({ error }),
       );
     await expect(app.getByRole('heading', { name: 'Atlas needs your help' })).toBeVisible();
+    const handoffPrompt = await agent.nextPrompt();
+    expect(handoffPrompt.message).toContain('Confirm the fixture page looks right');
+    await expect(app.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
+    await expect(app.getByText("When you are done, respond in your agent's MCP elicitation form.")).toBeVisible();
     await expect(app.locator('.agent-row .agent-status')).toHaveText('Needs you');
     await expect(app).toHaveTitle('BananaBrowse (1)');
     // Long instructions, purposes and tab titles wrap or ellipsize; nothing scrolls sideways, even in a narrow window.
@@ -185,7 +195,7 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
       .poll(() => worker.evaluate((id) => chrome.tabGroups.get(id).then((g) => g.color), group.id), { timeout: 5000 })
       .toBe('grey');
     await expect.poll(() => worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('1');
-    await app.getByRole('button', { name: 'Done' }).click();
+    handoffPrompt.respond({ action: 'accept', content: {} });
     expect(await handoff).toEqual({ value: { state: 'completed', user_confirmed: true } });
     await expect
       .poll(() => worker.evaluate((id) => chrome.tabGroups.get(id).then((g) => g.color), group.id))
@@ -272,11 +282,10 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
         () => null,
         (error) => error,
       );
-    await expect(app.getByRole('heading', { name: 'Atlas wants to open a session' })).toBeVisible();
-    await app.getByRole('button', { name: 'Decline' }).click();
+    (await agent.nextPrompt()).respond({ action: 'decline' });
     expect(await declined).toMatchObject({ code: 'ACTION_DECLINED' });
     const second = agent.call('request_session', { browser_id: paired.browser_id, purpose: 'Second fixture session' });
-    await app.getByRole('button', { name: 'Approve' }).click();
+    (await agent.nextPrompt()).respond({ action: 'accept', content: { close_on_completion: true } });
     const two = await second;
     const secondGroup = await worker.evaluate(() => chrome.tabGroups.query({}).then((groups) => groups[0]));
     const ownedTab = await worker.evaluate(
@@ -315,8 +324,7 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
 
     // Opting out preserves session-created tabs without a second prompt.
     const third = agent.call('request_session', { browser_id: paired.browser_id, purpose: 'Keep my result tabs' });
-    await app.getByRole('checkbox', { name: /Close tabs created for this session/ }).uncheck();
-    await app.getByRole('button', { name: 'Approve' }).click();
+    (await agent.nextPrompt()).respond({ action: 'accept', content: { close_on_completion: false } });
     const three = await third;
     const keptTab = await worker.evaluate(() =>
       chrome.tabGroups.query({}).then(async ([group]) => (await chrome.tabs.query({ groupId: group.id }))[0].id),
@@ -381,7 +389,7 @@ test('v6 Chrome new browser run (simulated): group IDs change, the user confirms
     await expect(app.getByText(/Expires in/)).toBeVisible();
     const agent = await service.mcp();
     const pairing = agent.call('pair_browser', { code: (await app.locator('output.code').textContent()).trim() });
-    await app.getByRole('button', { name: 'Approve' }).click();
+    (await agent.nextPrompt()).respond({ action: 'accept', content: {} });
     const paired = await pairing;
     const requested = agent.call('request_session', {
       browser_id: paired.browser_id,
@@ -389,7 +397,7 @@ test('v6 Chrome new browser run (simulated): group IDs change, the user confirms
       urls: [service.pageUrl, `${service.pageUrl}login`],
       title: 'Restart task',
     });
-    await app.getByRole('button', { name: 'Approve' }).click();
+    (await agent.nextPrompt()).respond({ action: 'accept', content: { close_on_completion: true } });
     const session = await requested;
     await expect
       .poll(async () =>

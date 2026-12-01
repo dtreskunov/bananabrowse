@@ -17,7 +17,7 @@ browser profile.
 
 ## Version
 
-**1.0.0-beta.6** (service and extension), browser wire **v6**, DB schema **6**.
+**1.0.0-beta.7** (service and extension), browser wire **v6**, DB schema **6**.
 BananaBrowse restarts versioning at 1.0.0; the last DomAgent release was
 6.1.0-beta.6. It accepts no DomAgent extension: install BananaBrowse,
 re-register browsers and re-pair agents. See [the upgrade notes](docs/V6-UPGRADE.md)
@@ -217,20 +217,21 @@ npm --prefix bananabrowse-mcp run check      # JavaScript syntax
 ```
 
 Real-browser tests can run with Podman using
-`mcr.microsoft.com/playwright:v1.58.2-noble`, which includes Chromium and Firefox;
-no host browser installation is needed for page-helper tests or Chrome extension
-tests. See [the test README](bananabrowse-extension/test/README.md) for commands
-and the separate native Firefox extension requirement.
+`mcr.microsoft.com/playwright:v1.65.2-noble`, which includes Chromium and Firefox 159;
+no host browser installation is needed. Release qualification includes actual
+Chromium and Firefox extension tests, not only page-helper tests. See
+[the test policy](bananabrowse-extension/test/README.md) for the pinned digest,
+Firefox 153+ native API requirement and full RDP/restart gate.
 
 ## Security model in brief
 
 - A browser registers itself with a non-extractable P-256 key. A rotating,
   key-bound refresh token yields 10-minute access tokens for the WebSocket.
   Registration alone grants nothing.
-- Pairing requires a code shown in the browser plus a local **Approve** of the
+- Pairing requires a code shown in the browser plus explicit MCP form acceptance of the
   agent. API-key agent names are operator-configured; OAuth client names and
-  websites are self-reported and marked accordingly. Every session needs another
-  local approval.
+  websites are self-reported and marked accordingly. Every new session needs
+  another MCP approval; OAuth bootstrap and browser OS permissions stay local.
 - Agents only ever see their own browsers, sessions and tabs. Unknown and
   foreign IDs both return `NOT_FOUND`.
 - Tabs at protected origins (the BananaBrowse server plus `BANANABROWSE_PROTECTED_ORIGINS`)

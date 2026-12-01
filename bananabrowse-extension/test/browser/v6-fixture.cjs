@@ -11,6 +11,7 @@ const { actionHtml, respondToForm } = require('./action-fixtures.cjs');
 const root = path.resolve(__dirname, '../../..');
 const localRequire = createRequire(path.join(root, 'bananabrowse-mcp/package.json'));
 const { Client } = localRequire('@modelcontextprotocol/sdk/client/index.js');
+const { ElicitRequestSchema } = localRequire('@modelcontextprotocol/sdk/types.js');
 const { StreamableHTTPClientTransport } = localRequire('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const AGENT_KEY = 'bb_browser-fixture-key-0123456789abcdef';
 const description = 'Operate only this explicitly approved disposable browser fixture page';
@@ -124,7 +125,22 @@ async function startService(directory) {
   const pageUrl = `http://127.0.0.1:${pages.address().port}/`;
   const clients = [];
   const mcp = async () => {
-    const client = new Client({ name: 'v6-browser-fixture', version: '1' });
+    const prompts = [];
+    const waiters = [];
+    const client = new Client(
+      { name: 'v6-browser-fixture', version: '1' },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    client.setRequestHandler(
+      ElicitRequestSchema,
+      (request) =>
+        new Promise((resolve) => {
+          const prompt = { ...request.params, respond: resolve };
+          const waiting = waiters.shift();
+          if (waiting) waiting(prompt);
+          else prompts.push(prompt);
+        }),
+    );
     await client.connect(
       new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp/atlas`), {
         requestInit: { headers: { Authorization: `Bearer ${AGENT_KEY}` } },
@@ -162,7 +178,22 @@ async function startService(directory) {
         throw Object.assign(new Error(`${name}: ${value.error}`), { code: value.error, details: value });
       return value;
     };
-    return { client, raw, call };
+    const nextPrompt = () => {
+      const prompt = prompts.shift();
+      if (prompt) return Promise.resolve(prompt);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          waiters.splice(waiters.indexOf(waiting), 1);
+          reject(new Error('Timed out waiting for MCP elicitation'));
+        }, 15_000);
+        const waiting = (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        };
+        waiters.push(waiting);
+      });
+    };
+    return { client, raw, call, nextPrompt };
   };
   return {
     origin,

@@ -6,7 +6,7 @@ This document describes how to cut a versioned release of BananaBrowse and what 
 
 The fork publishes tested betas manually: compiled Chrome and Firefox ZIPs, a
 tracked-source service ZIP and `SHA256SUMS`. The service, packages, tags and
-asset filenames use one semver version (now `1.0.0-beta.6`). Browser manifests
+asset filenames use one semver version (now `1.0.0-beta.7`). Browser manifests
 only accept up to four integers, so they carry a numeric `version` that sorts
 below the final release. Chrome also carries the semver in `version_name`;
 Firefox rejects that key and shows the package version in the app window:
@@ -55,13 +55,37 @@ form-first compact snapshots. Direct companion tools are advertised through
 advisory MCP metadata. Upgrade the service first, then extensions and agent
 tool definitions; wire v6, schema 6, pairings and task-owned sessions are retained.
 
+BananaBrowse 1.0.0-beta.7 (extension 0.9.0.7) routes agent-triggered pairing,
+session creation, handoff completion and explicit tab-close consent through MCP
+form elicitation. Clients must present requests to the correct user, never
+auto-accept. Browser OS permissions and OAuth bootstrap remain local. See
+[the upgrade and rollback notes](docs/V6-UPGRADE.md#mcp-elicitation-prompts).
+
+**Beta.7 qualification exception (2026-12-01):** the operator explicitly
+waived full-browser qualification for this prerelease after reviewing the
+results: 173 unit/MCP/extension/UI tests passed; service and extension builds
+and canonical checks passed; both existing Chromium extension cases passed.
+Playwright-patched Firefox 159.0 failed with
+`Native Firefox RDP reply timed out: server1.conn0.webExtensionDescriptor34`;
+the remaining 24 browser cases did not run. The cause of the timeout is
+unconfirmed. Beta.7 does not claim complete Firefox/native API/restart or
+full-browser qualification. Its release notes must retain these limitations.
+This exception applies only to beta.7, not the general release gate below.
+
 Before tagging, run the unit/MCP tests, build both extensions, run the
-real-browser suite (Chrome and native Firefox) and `npm run check` (formatting, lint,
+real-browser extension suite (Chromium and Firefox 153+ over native RDP) and `npm run check` (formatting, lint,
 typecheck and syntax check), then commit
 and tag the exact tested revision. Package only the built extension directories
 and `git archive` source; never include runtime state, credentials, browser test
 profiles or `node_modules`. Publish all assets together, download them again and
 verify their hashes. Firefox ZIPs are unsigned temporary add-ons.
+
+The pinned Playwright 1.65.2 container's bundled Firefox 159 is allowed when
+the complete Firefox extension/RDP suite passes, including native
+`userScripts.execute` and full restart recovery. DOM-only tests are not a
+substitute. Record the image digest and patched browser identity, without
+claiming qualification on an official Mozilla distribution. The Firefox 153
+minimum is functional, not waived. See [the test policy](bananabrowse-extension/test/README.md).
 
 The source ZIP contains TypeScript, not runnable JavaScript. To deploy it, run
 `npm ci && npm run build:service` in `bananabrowse-mcp/` and start

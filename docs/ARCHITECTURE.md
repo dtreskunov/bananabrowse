@@ -1,6 +1,6 @@
 # BananaBrowse architecture
 
-Status: implemented in BananaBrowse 1.0.0-beta.6 (wire v6, DB schema 6),
+Status: implemented in BananaBrowse 1.0.0-beta.7 (wire v6, DB schema 6),
 2026-11-18; the design dates from DomAgent 6.0, 2026-10-14. Clean break from v5: no DB migration, browsers
 re-register and agents re-pair.
 
@@ -425,5 +425,7 @@ allow | deny | ask`, default `allow`.
   user has interacted with the window. Quitting the browser may skip it; the
   server then sees a dropped socket and the session detaches the same way.
 - Notification delivery cannot prove the user saw it (OS do-not-disturb).
-- Firefox requires 139+ for tab groups; the current extension minimum (153)
-  already satisfies this.
+- Firefox requires 139+ for tab groups and 153+ for `userScripts.execute`, which
+  the script tools call. The extension's minimum remains 153. Release tests may
+  use the pinned compatible Playwright image's bundled Firefox when the full
+  native-RDP extension and restart suite passes; record its patched identity.

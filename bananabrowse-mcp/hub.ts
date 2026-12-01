@@ -225,6 +225,32 @@ function waitFor<T = unknown>(
   });
 }
 
+function waitForConsent(
+  deadline: number,
+  signal: AbortSignal | undefined,
+  register: (cancel: Finish) => () => unknown,
+  now: () => number,
+  request: (signal: AbortSignal) => Promise<boolean>,
+): Promise<boolean> {
+  return waitFor<boolean>(
+    deadline,
+    signal,
+    (finish) => {
+      const consent = new AbortController();
+      const cleanup = register((error) => finish(error));
+      void request(signal ? AbortSignal.any([signal, consent.signal]) : consent.signal).then(
+        (value) => finish(null, value),
+        finish,
+      );
+      return () => {
+        cleanup();
+        consent.abort();
+      };
+    },
+    now,
+  );
+}
+
 function requireExtension(conn: Conn | null | undefined, feature: keyof typeof EXTENSION_FEATURES): void {
   const required = EXTENSION_FEATURES[feature];
   if (versionAtLeast(conn?.browser_info?.extension_version, required)) return;
@@ -805,25 +831,22 @@ export class Hub {
         const browser = this.store.browser(entry.browser_id)!;
         const agent = this.agent(agentId)!;
         const deadline = Math.min(this.now() + timeoutMs, entry.expires);
-        const consent = new AbortController();
-        await waitFor(
+        await waitForConsent(
           deadline,
           signal,
           (finish) => {
             proposal.waiters.add(finish);
-            void ask(
+            return () => proposal.waiters.delete(finish);
+          },
+          this.now,
+          (consentSignal) =>
+            ask(
               elicit,
               `Pair ${agent.name} with browser "${browser.name}" (${browser.id})?\n` +
                 'This agent will be able to request browser sessions. Approve only if you just shared this browser pairing code.',
               deadline,
-              signal ? AbortSignal.any([signal, consent.signal]) : consent.signal,
-            ).then(() => finish(), finish);
-            return () => {
-              proposal.waiters.delete(finish);
-              consent.abort();
-            };
-          },
-          this.now,
+              consentSignal,
+            ),
         );
         requireValue(
           this.codes.get(key) === entry &&
@@ -1009,27 +1032,26 @@ export class Hub {
       let closeOnCompletion = true;
       if (elicit) {
         requireExtension(conn, 'mcp_elicitation');
-        const consent = new AbortController();
-        closeOnCompletion = await waitFor<boolean>(
+        closeOnCompletion = await waitForConsent(
           deadline,
           signal,
           (finish) => {
-            request.finish = finish as Finish;
-            void ask(
+            request.finish = finish;
+            return () => {
+              request.finish = null;
+            };
+          },
+          this.now,
+          (consentSignal) =>
+            ask(
               elicit,
               `${agent!.name} requests browser "${this.store.browser(args.browser_id)!.name}" (${args.browser_id}).\n` +
                 `Session: ${title}\nPurpose: ${args.purpose}\nStarting URLs:\n${urls.length ? urls.join('\n') : 'One blank tab'}\n` +
                 'The agent can use your existing logins in this tab group until it is closed or ungrouped.',
               deadline,
-              signal ? AbortSignal.any([signal, consent.signal]) : consent.signal,
+              consentSignal,
               true,
-            ).then((value) => finish(null, value), finish);
-            return () => {
-              request.finish = null;
-              consent.abort();
-            };
-          },
-          this.now,
+            ),
         );
         requireValue(this.current(conn) && this.store.paired(agentId, args.browser_id), 'BROWSER_OFFLINE');
         requireValue(this.now() < deadline, 'COMMAND_EXPIRED');

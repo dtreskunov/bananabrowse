@@ -127,6 +127,12 @@ const sessionToken = {
 };
 const sessionTarget = { session_id: session, session_token: sessionToken };
 const tabTarget = { tab_id: TAB_ID_SCHEMA, session_token: sessionToken };
+function requiresElicitation(name: string, args: Wire): boolean {
+  return (
+    ['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(name) ||
+    (name === 'end_session' && args.close_tabs === true)
+  );
+}
 export const tools: Tool[] = [
   {
     name: 'pair_browser',
@@ -542,10 +548,7 @@ export async function callTool(
       );
     }
     const credentials = { agentId: agent.id, sessionToken: args.session_token };
-    const human =
-      ['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(name) ||
-      (name === 'end_session' && args.close_tabs === true);
-    if (human) requireValue(elicit, 'ELICITATION_UNSUPPORTED');
+    if (requiresElicitation(name, args)) requireValue(elicit, 'ELICITATION_UNSUPPORTED');
     let result: Wire | undefined;
     if (name === 'pair_browser')
       result = await hub.pairBrowser(agent.id, args.code, (args.timeout_seconds ?? 300) * 1000, signal, false, elicit);
@@ -725,18 +728,21 @@ export class McpSessions {
   constructor(private readonly hub: Hub) {}
 
   async close(): Promise<void> {
-    const entries = [...this.sessions.values()];
-    this.sessions.clear();
-    await Promise.all(entries.map((entry) => entry.server.close()));
+    await Promise.all([...this.sessions.values()].map((entry) => this.dispose(entry)));
+  }
+
+  private dispose(entry: McpSession): Promise<void> {
+    const id = entry.transport.sessionId;
+    if (id) this.sessions.delete(id);
+    return entry.server.close();
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, body: Wire | undefined, agent: Agent): Promise<void> {
     const hub = this.hub;
     const now = Date.now();
-    for (const [id, entry] of this.sessions) {
+    for (const entry of this.sessions.values()) {
       if (hub.agents.get(entry.agent.id) !== entry.agent || (!entry.active && now - entry.lastUsed > 30 * 60_000)) {
-        this.sessions.delete(id);
-        await entry.server.close();
+        await this.dispose(entry);
       }
     }
     const id = req.headers['mcp-session-id'];
@@ -801,9 +807,7 @@ export class McpSessions {
       entry.requests.set(requestId, disconnected.signal);
     }
     const streaming =
-      body?.method === 'tools/call' &&
-      (['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(body.params?.name) ||
-        (body.params?.name === 'end_session' && body.params?.arguments?.close_tabs === true));
+      body?.method === 'tools/call' && requiresElicitation(body.params?.name, body.params?.arguments ?? {});
     const keepalive = streaming
       ? setInterval(() => {
           if (
@@ -826,10 +830,7 @@ export class McpSessions {
       entry.active--;
       entry.lastUsed = Date.now();
       if (requestId !== undefined) entry.requests.delete(requestId);
-      if (ephemeral || req.method === 'DELETE') {
-        if (typeof id === 'string') this.sessions.delete(id);
-        await entry.server.close();
-      }
+      if (ephemeral || req.method === 'DELETE') await this.dispose(entry);
     }
   }
 }

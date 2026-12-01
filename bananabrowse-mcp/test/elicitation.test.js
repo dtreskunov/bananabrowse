@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ask } from '../elicitation.js';
-import { start, paired, FakeExtension, OTHER_KEY, DESCRIPTION, delay } from './helpers.js';
+import { start, paired, FakeExtension, AGENT_KEY, OTHER_KEY, DESCRIPTION, delay } from './helpers.js';
 
 const page = (key) => ({ key, title: `Synthetic page ${key}`, url: `https://example.test/${key}` });
 function pendingPrompt(agent) {
@@ -268,4 +268,48 @@ test('cancelling the originating MCP request revokes pending consent before any 
     false,
   );
   assert.equal(fixture.store.sessionsForAgent('atlas').length, 0);
+});
+
+test('ending an MCP transport session removes its old ID and permits a fresh client', async (t) => {
+  const fixture = await start();
+  t.after(() => fixture.close());
+  const agent = await fixture.mcp();
+  const transport = agent.client.transport;
+  const id = transport.sessionId;
+  await transport.terminateSession();
+  const response = await fetch(`${fixture.base}/mcp/atlas`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${AGENT_KEY}`,
+      'Mcp-Session-Id': id,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/list' }),
+  });
+  assert.equal(response.status, 404);
+  const fresh = await fixture.mcp();
+  assert.notEqual(fresh.client.transport.sessionId, id);
+  assert.equal((await fresh.client.listTools()).tools.length, 32);
+});
+
+test('cancelling pairing consent removes its waiter without granting browser authority', async (t) => {
+  const fixture = await start();
+  t.after(() => fixture.close());
+  const extension = new FakeExtension(fixture.base);
+  await extension.register();
+  await extension.connect();
+  const agent = await fixture.mcp();
+  const prompt = pendingPrompt(agent);
+  const code = await extension.pairingCode();
+  const call = agent.call('pair_browser', { code });
+  await prompt.ready;
+  const entry = [...fixture.hub.codes.values()][0];
+  const proposal = entry.proposal;
+  assert.equal(proposal.waiters.size, 1);
+  prompt.answer({ action: 'cancel' });
+  await assert.rejects(call, { code: 'ACTION_CANCELLED' });
+  assert.equal(proposal.waiters.size, 0);
+  assert.equal(fixture.store.paired('atlas', extension.browser_id), false);
+  assert.equal(entry.proposal, null);
 });

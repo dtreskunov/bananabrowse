@@ -40,6 +40,7 @@ import type { Agent, Config } from './config.js';
 import { sanitizeDiagnostics } from '../shared/diagnostics.js';
 import { RateLimiter } from './rate.js';
 import { Fault, requireValue, requireArguments, dispatchDetails, failureCode, audit } from './errors.js';
+import { ask, type Elicit } from './elicitation.js';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_STATES = new Set(['ready', 'loading', 'navigation_only', 'unavailable']);
@@ -166,6 +167,7 @@ interface Proposal {
   request_id: string;
   agent_id: string;
   waiters: Set<Finish>;
+  mcp?: boolean;
 }
 interface CodeEntry {
   browser_id: string;
@@ -184,6 +186,7 @@ interface SessionRequest {
   fingerprint: string;
   session_id: string | null;
   check: (() => void) | null;
+  eliciting?: boolean;
   finish?: Finish | null;
 }
 export interface AgentInfo {
@@ -736,12 +739,14 @@ export class Hub {
     this.codes.set(key, { browser_id: conn.browser_id!, connection_id: conn.connection_id, expires, proposal: null });
     this.send(conn, { type: 'pairing.code.ok', code: m.code, expires_at: expires });
   }
-  pairingDecision(conn: Conn, m: Wire): void {
+  pairingDecision(conn: Conn, m: Wire, fromMcp = false): void {
     requireValue(UUID.test(m.request_id || '') && typeof m.approved === 'boolean', 'INVALID_MESSAGE');
     for (const [key, entry] of this.codes) {
-      if (entry.browser_id !== conn.browser_id || entry.proposal?.request_id !== m.request_id) continue;
+      const proposal = entry.proposal;
+      if (!proposal || entry.browser_id !== conn.browser_id || proposal.request_id !== m.request_id) continue;
+      requireValue(!proposal.mcp || fromMcp, 'NOT_AUTHORIZED');
       this.codes.delete(key);
-      const { agent_id, waiters } = entry.proposal!;
+      const { agent_id, waiters } = proposal;
       if (m.approved && this.agents.has(agent_id)) {
         const before = this.store.browser(conn.browser_id!)!.name;
         const name = this.store.pair(agent_id, conn.browser_id!);
@@ -777,6 +782,7 @@ export class Hub {
     timeoutMs: number,
     signal?: AbortSignal,
     requireApproval = false,
+    elicit?: Elicit,
   ): Promise<Wire> {
     this.rates.take(`pair:${agentId}`, 20);
     this.rates.take('pair:global', 200);
@@ -790,6 +796,51 @@ export class Hub {
     const conn = this.online(entry.browser_id);
     requireValue(conn && conn.connection_id === entry.connection_id, 'PAIRING_UNAVAILABLE', 404);
     requireValue(!entry.proposal || entry.proposal.agent_id === agentId, 'PAIRING_UNAVAILABLE', 404);
+    if (elicit) {
+      requireValue(!entry.proposal, 'PAIRING_UNAVAILABLE', 404);
+      requireExtension(conn, 'mcp_elicitation');
+      const proposal: Proposal = { request_id: randomUUID(), agent_id: agentId, waiters: new Set(), mcp: true };
+      entry.proposal = proposal;
+      try {
+        const browser = this.store.browser(entry.browser_id)!;
+        const agent = this.agent(agentId)!;
+        const deadline = Math.min(this.now() + timeoutMs, entry.expires);
+        const consent = new AbortController();
+        await waitFor(
+          deadline,
+          signal,
+          (finish) => {
+            proposal.waiters.add(finish);
+            void ask(
+              elicit,
+              `Pair ${agent.name} with browser "${browser.name}" (${browser.id})?\n` +
+                'This agent will be able to request browser sessions. Approve only if you just shared this browser pairing code.',
+              deadline,
+              signal ? AbortSignal.any([signal, consent.signal]) : consent.signal,
+            ).then(() => finish(), finish);
+            return () => {
+              proposal.waiters.delete(finish);
+              consent.abort();
+            };
+          },
+          this.now,
+        );
+        requireValue(
+          this.codes.get(key) === entry &&
+            entry.expires > this.now() &&
+            this.online(entry.browser_id) === conn &&
+            this.agents.has(agentId),
+          'PAIRING_UNAVAILABLE',
+          404,
+        );
+        this.pairingDecision(conn, { request_id: proposal.request_id, approved: true }, true);
+        this.send(conn, { type: 'pairing.completed' });
+        const current = this.store.browser(entry.browser_id)!;
+        return { browser_id: current.id, name: current.name, paired: true };
+      } finally {
+        if (this.codes.get(key) === entry) entry.proposal = null;
+      }
+    }
     if (!entry.proposal) {
       entry.proposal = { request_id: randomUUID(), agent_id: agentId, waiters: new Set() };
       this.send(conn, {
@@ -891,7 +942,7 @@ export class Hub {
     const { live } = this.requireAttached(credentials, sessionId);
     return [...live.tabs.values()].map((target) => this.publicTab(target));
   }
-  async requestSession(agentId: string, args: Wire, signal?: AbortSignal): Promise<Wire> {
+  async requestSession(agentId: string, args: Wire, signal?: AbortSignal, elicit?: Elicit): Promise<Wire> {
     requireArguments(
       typeof args.request_key === 'string' && UUID.test(args.request_key)
         ? []
@@ -943,6 +994,7 @@ export class Hub {
       fingerprint,
       session_id: null,
       check: null,
+      eliciting: !!elicit,
     };
     const deadline = this.now() + (args.timeout_seconds ?? 300) * 1000;
     this.sessionRequests.set(request.id, request);
@@ -953,16 +1005,46 @@ export class Hub {
       connection_id: conn.connection_id,
       request_phase: 'awaiting_approval',
     });
-    this.send(conn, {
-      type: 'session.request',
-      request_id: request.id,
-      agent,
-      purpose: args.purpose,
-      urls,
-      title,
-      expires_at: deadline,
-    });
     try {
+      let closeOnCompletion = true;
+      if (elicit) {
+        requireExtension(conn, 'mcp_elicitation');
+        const consent = new AbortController();
+        closeOnCompletion = await waitFor<boolean>(
+          deadline,
+          signal,
+          (finish) => {
+            request.finish = finish as Finish;
+            void ask(
+              elicit,
+              `${agent!.name} requests browser "${this.store.browser(args.browser_id)!.name}" (${args.browser_id}).\n` +
+                `Session: ${title}\nPurpose: ${args.purpose}\nStarting URLs:\n${urls.length ? urls.join('\n') : 'One blank tab'}\n` +
+                'The agent can use your existing logins in this tab group until it is closed or ungrouped.',
+              deadline,
+              signal ? AbortSignal.any([signal, consent.signal]) : consent.signal,
+              true,
+            ).then((value) => finish(null, value), finish);
+            return () => {
+              request.finish = null;
+              consent.abort();
+            };
+          },
+          this.now,
+        );
+        requireValue(this.current(conn) && this.store.paired(agentId, args.browser_id), 'BROWSER_OFFLINE');
+        requireValue(this.now() < deadline, 'COMMAND_EXPIRED');
+        request.eliciting = false;
+      }
+      this.send(conn, {
+        type: 'session.request',
+        request_id: request.id,
+        agent,
+        purpose: args.purpose,
+        urls,
+        title,
+        expires_at: deadline,
+        ...(elicit ? { mcp_elicitation: true, close_on_completion: closeOnCompletion } : {}),
+      });
       await waitFor(
         deadline,
         signal,
@@ -1014,12 +1096,20 @@ export class Hub {
   sessionDecision(conn: Conn, m: Wire): void {
     requireValue(UUID.test(m.request_id || '') && typeof m.approved === 'boolean', 'INVALID_MESSAGE');
     const request = this.sessionRequests.get(m.request_id);
-    if (!request || request.browser_id !== conn.browser_id || request.session_id || !request.finish) {
+    if (
+      !request ||
+      request.browser_id !== conn.browser_id ||
+      request.session_id ||
+      !request.finish ||
+      request.eliciting
+    ) {
       this.send(conn, { type: 'session.request.cancel', request_id: m.request_id });
       return;
     }
     if (!m.approved) {
-      request.finish(new Fault('ACTION_DECLINED'));
+      request.finish(
+        new Fault(['PERMISSION_REQUIRED', 'OPERATION_FAILED'].includes(m.error) ? m.error : 'ACTION_DECLINED'),
+      );
       return;
     }
     requireValue(UUID.test(m.client_id || ''), 'INVALID_MESSAGE');
@@ -1101,11 +1191,13 @@ export class Hub {
     description: unknown,
     waitMs: number,
     signal?: AbortSignal,
+    elicit?: Elicit,
   ): Promise<Wire> {
     const { live } = this.requireAttached(credentials, sessionId);
     requireExtension(live.conn, 'close_tabs');
     requireValue(this.calls.size < 1024, 'QUEUE_FULL', 429);
-    await this.dispatch(live, null, 'close_session', {}, description, this.now() + waitMs, signal);
+    if (elicit) requireExtension(live.conn, 'mcp_elicitation');
+    await this.dispatch(live, null, 'close_session', {}, description, this.now() + waitMs, signal, elicit);
     this.endSession(sessionId, 'SESSION_ENDED', false);
     return { session_id: sessionId, ended: true, tabs_closed: true };
   }
@@ -1211,6 +1303,7 @@ export class Hub {
     description: unknown,
     waitMs: number,
     signal?: AbortSignal,
+    elicit?: Elicit,
   ): Promise<unknown> {
     const spec = operation === 'request_handoff' ? HANDOFF_SCHEMA : OPERATION_SCHEMAS[operation];
     requireArguments(spec ? [] : [{ field: 'operation', reason: 'invalid_enum' }]);
@@ -1259,6 +1352,7 @@ export class Hub {
     if (args.return_as === 'artifact') requireExtension(live.conn, 'artifacts');
     requireValue(target.queued < 32 && this.calls.size < 1024, 'QUEUE_FULL', 429);
     const human = operation === 'request_handoff';
+    if (elicit && human) requireExtension(live.conn, 'mcp_elicitation');
     const deadline = this.now() + (human ? waitMs : EXECUTION_MS);
     const queued = new AbortController();
     target.queuedControllers.add(queued);
@@ -1288,7 +1382,16 @@ export class Hub {
       }
       this.checkAuthority(probe);
       requireValue(!signal.aborted, 'COMMAND_CANCELLED');
-      return await this.dispatch(live, target, operation, args, description, deadline, signal);
+      return await this.dispatch(
+        live,
+        target,
+        operation,
+        args,
+        description,
+        deadline,
+        signal,
+        human ? elicit : undefined,
+      );
     } finally {
       target.queued--;
       target.queuedControllers.delete(queued);
@@ -1332,11 +1435,13 @@ export class Hub {
     description: unknown,
     waitMs: number,
     signal?: AbortSignal,
+    elicit?: Elicit,
   ): Promise<Wire> {
     const target = this.findTarget(credentials, tabId),
       live = target.live;
     this.checkAuthority({ live, target: null, operation: 'close_tab' });
     requireExtension(live.conn, 'close_tabs');
+    if (elicit) requireExtension(live.conn, 'mcp_elicitation');
     requireValue(this.calls.size < 1024, 'QUEUE_FULL', 429);
     const result = await this.dispatch(
       live,
@@ -1346,6 +1451,7 @@ export class Hub {
       description,
       this.now() + waitMs,
       signal,
+      elicit,
     );
     // Closing the last tab removes the group, so the extension ends the session right after this receipt.
     const ended = (result as Wire | undefined)?.session_ended === true;
@@ -1360,11 +1466,18 @@ export class Hub {
     description: unknown,
     deadline: number,
     signal?: AbortSignal | null,
+    elicit?: Elicit,
   ): Promise<unknown> {
     const conn = this.checkAuthority({ live, target, operation });
+    const closing = () =>
+      [...live.tabs.values()]
+        .filter((tab) => operation === 'close_session' || tab.id === args.tab_id)
+        .map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }));
     const requestId = randomUUID();
     const before = new Set(live.tabs.keys());
     return new Promise((resolve, reject) => {
+      const cancelled = new AbortController();
+      const consentSignal = signal ? AbortSignal.any([signal, cancelled.signal]) : cancelled.signal;
       let finished = false,
         timer: NodeJS.Timeout | undefined;
       const finish = (error: unknown, value?: unknown) => {
@@ -1373,6 +1486,7 @@ export class Hub {
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         this.calls.delete(requestId);
+        cancelled.abort();
         if (target) target.execution_state = 'idle';
         if (error) reject(error);
         else resolve(value);
@@ -1395,15 +1509,43 @@ export class Hub {
         },
         execute: () => {
           if (call.phase !== 'waiting') return;
-          call.phase = 'executing';
-          clearTimeout(timer);
-          if (target) target.execution_state = human ? 'waiting_for_human' : 'running';
-          const executionMs = human ? Math.max(1, deadline - this.now()) : EXECUTION_MS;
-          timer = setTimeout(() => call.cancel(human ? 'COMMAND_EXPIRED' : 'OUTCOME_UNKNOWN'), executionMs);
-          if (!this.send(conn, { type: 'command.execute', request_id: requestId, execution_timeout_ms: executionMs })) {
-            call.cancel('BROWSER_OFFLINE');
+          if (elicit) {
+            call.phase = 'eliciting';
+            const reviewedTabs = closing();
+            const subject = target
+              ? `${target.title || 'Tab'} (${target.id})\n${target.url}`
+              : `Session "${this.store.session(live.session_id)?.title}" (${live.session_id})\n` +
+                reviewedTabs.map((tab) => `${tab.title} (${tab.id})\n${tab.url}`).join('\n');
+            const prompt = human
+              ? `Complete this task in your browser, then submit to confirm you are done:\n${subject}\n${args.instructions}\n` +
+                'Do not enter passwords or other secrets in this form. Enter them only on the original website.'
+              : `Close ${operation === 'close_tab' ? `tab ${args.tab_id}` : 'all tracked tabs'}?\n${subject}\n${description}\n` +
+                'Closed tabs and unsaved work are lost.';
+            void ask(elicit, prompt, deadline, consentSignal)
+              .then(() => {
+                if (finished) return;
+                this.checkAuthority(call);
+                if (!human) requireValue(JSON.stringify(reviewedTabs) === JSON.stringify(closing()), 'TARGET_STALE');
+                requireValue(this.now() < deadline, 'COMMAND_EXPIRED');
+                execute();
+              })
+              .catch((error) => {
+                if (!finished) call.cancel(failureCode(error));
+              });
+            return;
           }
+          execute();
         },
+      };
+      const execute = () => {
+        call.phase = 'executing';
+        clearTimeout(timer);
+        if (target) target.execution_state = human ? 'waiting_for_human' : 'running';
+        const executionMs = human ? Math.max(1, deadline - this.now()) : EXECUTION_MS;
+        timer = setTimeout(() => call.cancel(human ? 'COMMAND_EXPIRED' : 'OUTCOME_UNKNOWN'), executionMs);
+        if (!this.send(conn, { type: 'command.execute', request_id: requestId, execution_timeout_ms: executionMs })) {
+          call.cancel('BROWSER_OFFLINE');
+        }
       };
       this.calls.set(requestId, call);
       if (target) target.execution_state = human ? 'waiting_for_human' : 'running';
@@ -1426,6 +1568,7 @@ export class Hub {
           agent_id: live.agent_id,
           expires_at: deadline,
           wait_timeout_ms: Math.max(1, deadline - this.now()),
+          ...(elicit ? { mcp_elicitation: true } : {}),
         })
       )
         call.cancel('BROWSER_OFFLINE');

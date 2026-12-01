@@ -128,6 +128,16 @@ with an HTTP transport, the URL above and `Authorization: Bearer <key>`. Allow
 long tool calls (about 600 s) because pairing, session approval and help requests
 wait for a person.
 
+Clients must support MCP **form elicitation** to pair, open sessions, request
+human help, or approve tab closures. These prompts now appear in the MCP
+client, not as approval buttons in the extension. Accept is explicit consent;
+Decline and Cancel never authorize an action. This intentionally moves consent
+to the configured client, which must be trusted to show the request to the
+right person rather than auto-accept it. Extension 0.9.0.7+ is required; enable
+**Settings → Website access** once in the browser. OAuth bootstrap, OS permission
+dialogs and browser-restart group matching remain browser-local.
+See [upgrade and rollback notes](docs/V6-UPGRADE.md#mcp-elicitation-prompts).
+
 ## MCP tools
 
 Tools include `pair_browser`, `list_browsers`, `unpair_browser`, `request_session`,

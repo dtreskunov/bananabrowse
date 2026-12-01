@@ -138,21 +138,25 @@ function Handoff({ handoff }: { handoff: HandoffView }) {
         {handoff.tab_title || 'Open the tab'}
       </button>
       <p class="instructions">{handoff.instructions}</p>
-      <Actions>
-        <button
-          class="primary"
-          disabled={busy.value !== null}
-          onClick={() => void act('Finishing', () => controller.decideHandoff(handoff.request_id, 'done'))}
-        >
-          Done
-        </button>
-        <button
-          disabled={busy.value !== null}
-          onClick={() => void act('Cancelling', () => controller.decideHandoff(handoff.request_id, 'cancel'))}
-        >
-          Cancel
-        </button>
-      </Actions>
+      {handoff.mcp_elicitation ? (
+        <p class="muted">When you are done, respond in your agent's MCP elicitation form.</p>
+      ) : (
+        <Actions>
+          <button
+            class="primary"
+            disabled={busy.value !== null}
+            onClick={() => void act('Finishing', () => controller.decideHandoff(handoff.request_id, 'done'))}
+          >
+            Done
+          </button>
+          <button
+            disabled={busy.value !== null}
+            onClick={() => void act('Cancelling', () => controller.decideHandoff(handoff.request_id, 'cancel'))}
+          >
+            Cancel
+          </button>
+        </Actions>
+      )}
     </article>
   );
 }

@@ -105,6 +105,7 @@ interface SessionRequest {
   urls: string[];
   title: string;
   expires_at: number;
+  mcp_elicitation?: boolean;
 }
 interface Pairing {
   code: string;
@@ -390,7 +391,7 @@ export class Controller {
       last_setup: this.lastSetup,
       agents: [...this.agents.values()],
       sessions: [...this.sessions.values()].filter((session) => session.state !== 'pending').map(sessionView),
-      requests: [...this.requests.values()],
+      requests: [...this.requests.values()].filter((request) => !request.mcp_elicitation),
       pairing: this.pairing
         ? {
             code: this.pairing.code,
@@ -406,6 +407,7 @@ export class Controller {
         tab_title: tab.title,
         tabId: tab.tabId,
         instructions: task.message.args.instructions,
+        mcp_elicitation: task.message.mcp_elicitation === true,
       })),
       closures: [...this.closures.values()].map(({ session, task }) => {
         const one = task.message.operation === 'close_tab';
@@ -743,6 +745,11 @@ export class Controller {
         return;
       case 'pairing.proposal':
         return this.proposal(message);
+      case 'pairing.completed':
+        this.pairing = null;
+        this.clearNotification('bananabrowse-pairing');
+        this.changed();
+        return;
       case 'session.request':
         return this.sessionRequest(message);
       case 'session.request.cancel':
@@ -1324,14 +1331,39 @@ export class Controller {
       urls,
       title: String(message.title || message.agent.name).slice(0, 120),
       expires_at: message.expires_at,
+      mcp_elicitation: message.mcp_elicitation === true,
     };
     this.requests.set(request.request_id, request);
+    if (message.mcp_elicitation === true) {
+      if (typeof message.close_on_completion !== 'boolean') fail('INVALID_MESSAGE');
+      void this.openElicitedSession(request, message.close_on_completion);
+      return;
+    }
     this.notify(
       `bananabrowse-request-${request.request_id}`,
       `${request.agent.name} wants to open a browser session`,
       request.purpose.slice(0, 180),
     );
     this.changed();
+  }
+  async openElicitedSession(request: SessionRequest, closeOnCompletion: boolean) {
+    try {
+      if (!(await this.api.permissions.contains({ origins: ['http://*/*', 'https://*/*'] })))
+        fail('PERMISSION_REQUIRED');
+      if (!this.requests.has(request.request_id)) return;
+      await this.approveSession(request.request_id, closeOnCompletion);
+      // eslint-disable-next-line no-catch-all/no-catch-all -- async session boundary: report a typed failure without blocking heartbeats
+    } catch (error) {
+      this.requests.delete(request.request_id);
+      if (this.connection)
+        this.send({
+          type: 'session.decision',
+          request_id: request.request_id,
+          approved: false,
+          error: errorCode(error) === 'PERMISSION_REQUIRED' ? 'PERMISSION_REQUIRED' : 'OPERATION_FAILED',
+        });
+      this.report(error);
+    }
   }
   async approveSession(requestId: string, closeOnCompletion = true) {
     const request = this.requests.get(requestId);
@@ -1506,6 +1538,7 @@ export class Controller {
         confirm = CLOSE_OPERATIONS.includes(message.operation);
       const sessionCommand = create || confirm || ending;
       const human = message.operation === 'request_handoff';
+      const elicited = message.mcp_elicitation === true;
       if (!message.args || typeof message.args !== 'object' || Array.isArray(message.args)) fail('INVALID_ARGUMENT');
       if (!human && !validDescription(message.description)) fail('INVALID_ARGUMENT');
       // Tab lifecycle commands queue on the session, not on a tab.
@@ -1529,7 +1562,7 @@ export class Controller {
         message,
         human,
         confirm,
-        approved: false,
+        approved: elicited && confirm,
         deadline: this.now() + duration,
         documentGeneration: tab?.documentGeneration,
         executing: false,
@@ -1551,7 +1584,7 @@ export class Controller {
         title: tab?.title || session.title,
         status: human ? 'needs_help' : confirm ? 'needs_approval' : 'queued',
       });
-      if (confirm) {
+      if (confirm && !elicited) {
         this.closures.set(message.request_id, { session, task });
         const agent = this.agents.get(session.agent_id)?.name || 'Your agent';
         const what =
@@ -1584,7 +1617,14 @@ export class Controller {
     const full = session.running >= SESSION_CONCURRENCY;
     for (const tab of [null, ...session.tabs.values()]) {
       const task = (tab?.queue || session.tasks)[0];
-      if (!task || task.preparing || task.ready || task.executing || task.human) continue;
+      if (
+        !task ||
+        task.preparing ||
+        task.ready ||
+        task.executing ||
+        (task.human && task.message.mcp_elicitation !== true)
+      )
+        continue;
       // Close commands start only after the user approves them, and never wait for a page slot.
       if (task.confirm && !task.approved) continue;
       if (!task.confirm && full && task.message.operation !== 'end_session') continue;
@@ -1595,14 +1635,14 @@ export class Controller {
   async prepare(session: Session, tab: Tab | null, task: Task) {
     try {
       this.check(session, tab, task);
-      if (tab) {
+      if (tab && !task.human) {
         task.preview = await this.adapter.prepareAction(tab, task.message.operation, task.message.args, () =>
           this.check(session, tab, task),
         );
         this.check(session, tab, task);
       }
       task.ready = true;
-      this.addFeed({ id: task.message.request_id, status: 'ready' });
+      this.addFeed({ id: task.message.request_id, status: task.human ? 'needs_help' : 'ready' });
       this.send({ type: 'command.ready', request_id: task.message.request_id });
       // eslint-disable-next-line no-catch-all/no-catch-all -- task boundary: every failure settles the task with a result code
     } catch (error: any) {
@@ -1624,6 +1664,7 @@ export class Controller {
     const entry = this.handoffs.get(requestId);
     if (!entry) fail('ACTION_EXPIRED');
     const { session, tab, task } = entry;
+    if (task.message.mcp_elicitation === true) fail('INVALID_ARGUMENT');
     this.check(session, tab, task);
     if (action === 'cancel') {
       this.finishTask(session, tab, task, { code: 'ACTION_DECLINED' });

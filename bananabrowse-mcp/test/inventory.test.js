@@ -25,11 +25,12 @@ function liveState(fixture) {
 test('server preserves reads from older extensions and rejects unknown capabilities without changing grants', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.1' });
+  const { extension, agent } = await paired(fixture);
   extension.serve(() => ({ text: 'Still readable', truncated: false }));
   const pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Older extension' });
   const { group } = await extension.approveNext([page(901, { capabilities: ['get_text'] })]);
   const result = await pending;
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = '0.9.0.1';
   assert.equal(result.state, 'attached');
   assert.deepEqual(result.tabs[0].capabilities, ['get_text']);
   assert.equal(

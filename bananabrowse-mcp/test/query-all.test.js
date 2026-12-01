@@ -23,7 +23,7 @@ const args = {
 test('query_all uses normal authority, validation, capabilities and error projection', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.2' });
+  const { extension, agent } = await paired(fixture);
   let commands = 0;
   extension.serve((command) => {
     commands++;
@@ -72,7 +72,7 @@ test('query_all uses normal authority, validation, capabilities and error projec
 test('query_all artifacts preserve JSON, integrity, source and agent isolation', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.2' });
+  const { extension, agent } = await paired(fixture);
   const data = extracted(
     Array.from({ length: 80 }, (_, index) => ({
       title: `Listing ${index} ${'x'.repeat(1000)}`,
@@ -119,7 +119,7 @@ test('query_all artifacts preserve JSON, integrity, source and agent isolation',
 test('query_all on beta 1 requests an extension update before dispatch', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.1' });
+  const { extension, agent } = await paired(fixture);
   let commands = 0;
   extension.serve(() => {
     commands++;
@@ -130,6 +130,7 @@ test('query_all on beta 1 requests an extension update before dispatch', async (
     { key: 804, title: 'Listings', url: 'https://example.test/listings', capabilities: ['get_text'] },
   ]);
   const tab_id = (await pending).tabs[0].tab_id;
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = '0.9.0.1';
   await assert.rejects(
     agent.call('query_all', { tab_id, ...args }),
     (error) =>

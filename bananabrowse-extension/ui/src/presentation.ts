@@ -48,6 +48,7 @@ export interface HandoffView {
   tab_title: string;
   tabId: number;
   instructions: string;
+  mcp_elicitation?: boolean;
 }
 export interface ClosureView {
   request_id: string;

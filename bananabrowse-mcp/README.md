@@ -148,6 +148,33 @@ Proxy idle timeouts must exceed 30 s. Long MCP calls (`pair_browser`,
 `request_session`, `request_handoff`) stream SSE keepalives every 15 s and can
 wait up to 600 s.
 
+### MCP elicitation
+
+The service retains bounded, in-memory MCP transport sessions so clients can
+receive `elicitation/create` and POST correlated responses. Preserve the
+`Mcp-Session-Id` header on POST, GET and DELETE at the same authenticated MCP
+endpoint. Sessions are bound to the authenticated agent, capped at 1024, and
+inactive sessions expire after 30 minutes. A restart loses transport sessions:
+reinitialize on HTTP 404. These transport IDs are **not** task/session tokens.
+
+Clients must advertise `elicitation: { form: {} }` (the legacy empty object also
+means form support) and collect explicit user responses. Pairing, session
+creation, handoff completion and explicit tab-close consent use these callbacks.
+No support produces `ELICITATION_UNSUPPORTED`; callback failure or malformed
+content fails explicitly. Decline returns `ACTION_DECLINED`, Cancel returns
+`ACTION_CANCELLED`, and expiry/disconnection never counts as acceptance. Human
+waits retain the tool's `timeout_seconds` deadline and do not block WebSocket
+heartbeats or sibling tabs. No URL-mode or newer multi-round-trip protocol
+support is advertised.
+
+Session approval includes the required boolean `close_on_completion`, initially
+checked; the agent cannot supply it as a tool argument. Other prompts contain
+no input fields: Submit explicitly approves or confirms that the user finished
+the requested action in the real browser. Never enter website passwords,
+pairing codes, tokens or payment credentials in an elicitation form.
+Extension 0.9.0.7+ must be installed with Website access already granted in
+Settings; the service cannot grant browser OS permissions remotely.
+
 ## Agent workflow and recovery
 
 ### Task-owned sessions
@@ -170,7 +197,7 @@ connections; the agent starts a new session for each new task.
    default when approving a new session). With extension 0.9.0.4+ and a live
    session, eligible session-created tabs close without another prompt;
    user-added, pinned, moved-out or unidentifiable restored tabs are preserved.
-   `close_tabs: false` keeps all tabs; `close_tabs: true` requests fresh local
+   `close_tabs: false` keeps all tabs; `close_tabs: true` requests fresh MCP
    approval to close all tracked tabs. Older/offline extensions keep tabs.
    Never retry uncertain tab-closing outcomes blindly. Never use
    `unpair_browser` for routine task cleanup: it revokes all the agent's sessions

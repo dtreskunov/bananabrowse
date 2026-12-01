@@ -169,7 +169,7 @@ test('WebSocket authentication requires a live access token, the registered orig
   extension.close();
 });
 
-test('pairing: extension code, agent proposal, local approval, decline and non-enumeration', async (t) => {
+test('pairing: extension code, MCP approval, decline and non-enumeration', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
   const { extension, agent } = await paired(fixture);
@@ -186,22 +186,32 @@ test('pairing: extension code, agent proposal, local approval, decline and non-e
       online: true,
       last_seen: undefined,
       paired_at: undefined,
-      browser_info: { extension_version: '0.9.0', browser_name: 'chrome', browser_version: '150.0' },
+      browser_info: { extension_version: '0.9.0.7', browser_name: 'chrome', browser_version: '150.0' },
     },
   );
   assert.ok(Date.parse(listed.last_seen) >= Date.parse(listed.paired_at));
   await assert.rejects(agent.call('pair_browser', { code: 'ZZZZ-ZZZZ' }), /PAIRING_UNAVAILABLE/);
   const other = await fixture.mcp('orion', OTHER_KEY);
+  let decline;
+  let prompted;
+  const ready = new Promise((resolve) => {
+    prompted = resolve;
+  });
+  other.onElicitation((request) => {
+    assert.match(request.params.message, /Orion/);
+    prompted();
+    return new Promise((resolve) => {
+      decline = resolve;
+    });
+  });
   const code = await extension.pairingCode('AB12-CD34');
   const declined = other.call('pair_browser', { code });
-  const proposal = await extension.next('pairing.proposal');
-  assert.equal(proposal.agent.name, 'Orion');
+  await ready;
   // A competing agent cannot hijack a proposal already shown to the user.
   const third = await fixture.mcp('vega', THIRD_KEY);
   await assert.rejects(third.call('pair_browser', { code }), /PAIRING_UNAVAILABLE/);
-  extension.send({ type: 'pairing.decision', request_id: proposal.request_id, approved: false });
+  decline({ action: 'decline' });
   await assert.rejects(declined, /ACTION_DECLINED/);
-  await assert.rejects(other.call('pair_browser', { code }), /PAIRING_UNAVAILABLE/);
   assert.deepEqual(await other.call('list_browsers'), []);
   extension.close();
 });
@@ -520,10 +530,11 @@ test('closing tabs waits for the user: declines keep tabs, approved closes end t
   const fixture = await start();
   t.after(() => fixture.close());
   // An extension older than the close_tabs minimum is refused.
-  const old = await paired(fixture, { extensionVersion: '0.9.0' });
+  const old = await paired(fixture);
   let pending = old.agent.call('request_session', { browser_id: old.extension.browser_id, purpose: 'Old extension' });
   await old.extension.approveNext([page(91)]);
   let session = await pending;
+  fixture.hub.online(old.extension.browser_id).browser_info.extension_version = '0.9.0';
   const tooOld = (error) =>
     error.code === 'CAPABILITY_UNAVAILABLE' &&
     error.details.required_extension_version === '0.9.0.1' &&
@@ -539,7 +550,7 @@ test('closing tabs waits for the user: declines keep tabs, approved closes end t
   assert.equal((await old.agent.call('list_sessions')).length, 1);
   old.extension.close();
 
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.1' });
+  const { extension, agent } = await paired(fixture);
   pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Close tabs' });
   const { group } = await extension.approveNext([page(92), page(93)]);
   session = await pending;
@@ -692,10 +703,11 @@ test('group lifecycle: reattach after reconnect, unconfirmed detach, closed grou
 test('end_session, pairing revocation and forgetting the browser end sessions and notify the window', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.3' });
+  const { extension, agent } = await paired(fixture);
   let pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'One' });
   const first = await extension.approveNext([page(61)]);
   const one = await pending;
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = '0.9.0.3';
   assert.deepEqual(await agent.call('end_session', { session_id: one.session_id }), {
     session_id: one.session_id,
     ended: true,
@@ -706,6 +718,7 @@ test('end_session, pairing revocation and forgetting the browser end sessions an
   assert.deepEqual([ended.session_id, ended.client_id], [one.session_id, first.group.client_id]);
   extension.groups.delete(first.group.client_id);
 
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = '0.9.0.7';
   pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Two' });
   await extension.approveNext([page(62)]);
   const two = await pending;
@@ -723,7 +736,7 @@ test('end_session, pairing revocation and forgetting the browser end sessions an
 test('ordinary completion uses acknowledged local consent on new extensions; false explicitly keeps tabs', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.4' });
+  const { extension, agent } = await paired(fixture);
   for (const close_tabs of [undefined, false]) {
     const pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Complete this task' });
     const { group } = await extension.approveNext([page(81)]);
@@ -754,7 +767,7 @@ test('ordinary completion uses acknowledged local consent on new extensions; fal
 test('failed completion cleanup leaves the session available instead of claiming success', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.4' });
+  const { extension, agent } = await paired(fixture);
   const pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Completion fails' });
   await extension.approveNext([page(82)]);
   const session = await pending;

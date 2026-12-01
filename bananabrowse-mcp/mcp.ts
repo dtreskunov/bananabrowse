@@ -1,7 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  ElicitResultSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from '@modelcontextprotocol/sdk/types.js';
 import {
   HUMAN_WAIT_MS,
   OPERATIONS,
@@ -41,6 +48,7 @@ import { SERVICE_VERSION } from './version.js';
 import type { Hub } from './hub.js';
 import type { Agent } from './config.js';
 import type { ArtifactMeta } from './artifacts.js';
+import type { Elicit } from './elicitation.js';
 
 export interface Tool {
   name: string;
@@ -123,7 +131,7 @@ export const tools: Tool[] = [
   {
     name: 'pair_browser',
     description:
-      'Pair this agent with a browser using the 8-character code the user reads from their BananaBrowse window (for example K7MP-4QTX). Waits until the user approves or declines in that window. Codes expire after five minutes and are single use. Returns the browser_id.',
+      'Pair this agent with a browser using the 8-character code the user reads from their BananaBrowse window (for example K7MP-4QTX). The user accepts, declines or cancels an MCP elicitation form in their client. Requires client form elicitation and extension 0.9.0.7+. Codes expire after five minutes and are single use. Returns the browser_id.',
     inputSchema: schema({ code: { type: 'string', minLength: 8, maxLength: 16 }, timeout_seconds: humanWait }, [
       'code',
     ]),
@@ -142,7 +150,7 @@ export const tools: Tool[] = [
   },
   {
     name: 'request_session',
-    description: `Create one browser session (a native tab group) per task; this does not reuse another task's session. Generate a fresh random UUID request_key for each new task and retain it privately. Retry an uncertain request with the SAME request_key and unchanged browser_id, purpose, urls and title to recover the session and its private session_token without another approval or duplicate group. Never reuse a key for a new task. The user approves your purpose and starting URLs in their BananaBrowse window. New requests fail with BROWSER_OFFLINE without a live connection; committed sessions can be recovered offline. Up to ${SESSION_TAB_LIMIT} starting URLs (default: one blank tab). Returns session_token, session metadata and tabs.`,
+    description: `Create one browser session (a native tab group) per task; this does not reuse another task's session. Generate a fresh random UUID request_key for each new task and retain it privately. Retry an uncertain request with the SAME request_key and unchanged browser_id, purpose, urls and title to recover the session and its private session_token without another approval or duplicate group. Never reuse a key for a new task. The user approves your purpose, starting URLs and completion-cleanup choice through an MCP elicitation form. Requires client form elicitation, extension 0.9.0.7+ and website permission enabled in extension Settings. New requests fail with BROWSER_OFFLINE without a live connection; committed sessions can be recovered offline. Up to ${SESSION_TAB_LIMIT} starting URLs (default: one blank tab). Returns session_token, session metadata and tabs.`,
     inputSchema: schema(
       {
         browser_id: BROWSER_ID_SCHEMA,
@@ -207,7 +215,7 @@ export const tools: Tool[] = [
   {
     name: 'close_tab',
     description:
-      "Ask the user to close one tab in your session, for example a scratch tab you opened. The user gets a system notification and approves or keeps the tab in the BananaBrowse window; this waits for that decision (ACTION_DECLINED: the tab stays). After closing, pending commands on it fail with TAB_NOT_IN_SESSION. Closing the session's last tab ends the session (session_ended: true). Needs extension 6.1.3.",
+      "Ask the user to close one tab in your session, for example a scratch tab you opened. An MCP elicitation form shows the tab and reason; acceptance closes it, decline or cancel preserves it. Requires client form elicitation and extension 0.9.0.7+. After closing, pending commands on it fail with TAB_NOT_IN_SESSION. Closing the session's last tab ends the session (session_ended: true).",
     inputSchema: schema({ ...tabTarget, description, timeout_seconds: humanWait }, [
       ...Object.keys(tabTarget),
       'description',
@@ -221,7 +229,7 @@ export const tools: Tool[] = [
   {
     name: 'request_handoff',
     description:
-      'Ask the user to do something in a tab (log in, solve a CAPTCHA, review). Shows a system notification, flashes the tab group and waits for the user to click Done or Cancel in the BananaBrowse window. Only this tab waits; others can keep working.',
+      'Ask the user to do something in a tab (log in, solve a CAPTCHA, review). Shows a system notification and flashes the group. The MCP client shows an elicitation form; the user completes the action in the real tab, then submits the form or declines/cancels. Never collect passwords or secrets in the form. Requires client form elicitation and extension 0.9.0.7+. Only this tab waits; others can keep working.',
     inputSchema: schema({ ...tabTarget, ...HANDOFF_SCHEMA.properties, timeout_seconds: humanWait }, [
       ...Object.keys(tabTarget),
       'instructions',
@@ -304,7 +312,8 @@ export const INSTRUCTIONS =
   'A stale duplicate (e.g. after an extension reinstall) can be removed with unpair_browser. ' +
   'Sessions reattach automatically when the window reopens. A session ends when the user closes or ungroups its tab group. ' +
   "When finished, call end_session with only this task's session_id and session_token before your final response, including when abandoning a task after an error if the session is still available. Omit close_tabs to honor the user's session cleanup choice; do not assume completion closes every tab. Keep the session credentials across compaction until cleanup succeeds, and never retry an uncertain tab-closing outcome blindly. Never use unpair_browser for task cleanup: it revokes all this agent's sessions on that browser. " +
-  'Use report_progress for status, request_handoff for logins/CAPTCHAs/human review; never ask for passwords. ' +
+  'Pairing, new sessions, handoff completion and explicit tab-close consent require MCP form elicitation and extension 0.9.0.7+. The client must collect explicit user consent, never auto-accept. Decline/cancel/timeout is not approval. Enable Website access in extension Settings before opening sessions. ' +
+  'Use report_progress for status, request_handoff for logins/CAPTCHAs/human review; finish the action on the website, then submit the MCP form. Never ask for passwords. ' +
   'Start with get_page_snapshot; use find_elements for exact text/label/role lookup, including custom div controls. inspect_element returns refs and readiness without focus or scrolling. Hidden radios/checkboxes can be set_checked through their bound label. ' +
   'If a snapshot shows text but no useful ref, or two selector probes do not resolve a target, stop guessing: use find_elements, then discover evaluate_script for focused read-only DOM inspection. Only use standard CSS, not Playwright text selectors. ' +
   'Use fill_form for sequential field edits and a fresh snapshot. Field presence/validity is not proof of application acceptance. Action receipts confirm dispatch, not application success: verify the resulting page. Never batch submission or automatically retry an uncertain payment. ' +
@@ -314,6 +323,12 @@ export const INSTRUCTIONS =
   'For bulk data use query_all or evaluate_script with return_as:"artifact" and download the artifact; never copy large results through the conversation.';
 
 const HINTS: Record<string, string> = {
+  ELICITATION_UNSUPPORTED:
+    'Reconnect using an MCP client that advertises form elicitation and presents each request to the correct user. Local approval fallback is not supported.',
+  PERMISSION_REQUIRED:
+    'Enable Website access in BananaBrowse extension Settings, then retry the same task request_key.',
+  ACTION_DECLINED: 'The user declined. Do not retry or continue the declined action without a new user request.',
+  ACTION_CANCELLED: 'The user cancelled the elicitation. No approval was granted.',
   BROWSER_OFFLINE:
     'No live browser connection is available; the window may be closed or reconnecting. Retry request_session only with the same task request_key and original arguments. If it stays offline, ask the user to check the window and connection.',
   SESSION_REQUEST_PENDING:
@@ -488,7 +503,14 @@ function validateUrls(args: Wire): ArgumentError[] {
   );
 }
 
-export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub, signal?: AbortSignal): Promise<Wire> {
+export async function callTool(
+  name: string,
+  args: Wire,
+  agent: Agent,
+  hub: Hub,
+  signal?: AbortSignal,
+  elicit?: Elicit,
+): Promise<Wire> {
   let fillProgress: Wire | undefined;
   try {
     requireValue(hub.agents.get(agent.id) === agent, 'NOT_AUTHORIZED', 401);
@@ -520,12 +542,16 @@ export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub,
       );
     }
     const credentials = { agentId: agent.id, sessionToken: args.session_token };
+    const human =
+      ['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(name) ||
+      (name === 'end_session' && args.close_tabs === true);
+    if (human) requireValue(elicit, 'ELICITATION_UNSUPPORTED');
     let result: Wire | undefined;
     if (name === 'pair_browser')
-      result = await hub.pairBrowser(agent.id, args.code, (args.timeout_seconds ?? 300) * 1000, signal);
+      result = await hub.pairBrowser(agent.id, args.code, (args.timeout_seconds ?? 300) * 1000, signal, false, elicit);
     else if (name === 'list_browsers') result = hub.listBrowsers(agent.id);
     else if (name === 'unpair_browser') result = hub.unpairBrowser(agent.id, args.browser_id);
-    else if (name === 'request_session') result = await hub.requestSession(agent.id, args, signal);
+    else if (name === 'request_session') result = await hub.requestSession(agent.id, args, signal, elicit);
     else if (name === 'list_sessions') result = hub.listSessions(agent.id);
     else if (name === 'end_session') {
       if (args.close_tabs !== true)
@@ -538,6 +564,7 @@ export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub,
           args.description,
           (args.timeout_seconds ?? 300) * 1000,
           signal,
+          elicit,
         );
       }
     } else if (name === 'close_tab') {
@@ -547,6 +574,7 @@ export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub,
         args.description,
         (args.timeout_seconds ?? 300) * 1000,
         signal,
+        elicit,
       );
     } else if (name === 'list_tabs') result = hub.listTabs(credentials, args.session_id);
     else if (name === 'create_tab') {
@@ -624,6 +652,7 @@ export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub,
         null,
         (timeout_seconds ?? 300) * 1000,
         signal,
+        elicit,
       )) as Wire | undefined;
     } else {
       const { tab_id, session_token, description: intent, ...operationArgs } = args;
@@ -682,63 +711,125 @@ export async function callTool(name: string, args: Wire, agent: Agent, hub: Hub,
     };
   }
 }
-export async function handleMcp(
-  req: IncomingMessage,
-  res: ServerResponse,
-  body: Wire,
-  agent: Agent,
-  hub: Hub,
-): Promise<void> {
-  const disconnected = new AbortController();
-  const closed = () => {
-    if (!res.writableFinished) disconnected.abort();
-  };
-  res.on('close', closed);
-  const server = new Server(
-    { name: 'bananabrowse', version: SERVICE_VERSION },
-    {
-      capabilities: { tools: {} },
-      instructions: INSTRUCTIONS,
-    },
-  );
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
-  server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
-    callTool(
-      request.params.name,
-      request.params.arguments || {},
-      agent,
-      hub,
-      AbortSignal.any([disconnected.signal, extra.signal]),
-    ),
-  );
-  const streaming =
-    body?.method === 'tools/call' &&
-    (['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(body.params?.name) ||
-      (body.params?.name === 'end_session' && body.params?.arguments?.close_tabs === true));
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: !streaming,
-  });
-  const keepalive = streaming
-    ? setInterval(() => {
-        if (
-          res.headersSent &&
-          !res.writableEnded &&
-          !res.destroyed &&
-          String(res.getHeader('content-type')).startsWith('text/event-stream') &&
-          !res.writableNeedDrain
-        ) {
-          res.write(': waiting for the user\n\n');
-        }
-      }, 15_000)
-    : null;
-  keepalive?.unref();
-  await server.connect(transport);
-  try {
-    await transport.handleRequest(req, res, body);
-  } finally {
-    res.off('close', closed);
-    if (keepalive) clearInterval(keepalive);
-    await server.close();
+interface McpSession {
+  agent: Agent;
+  server: Server;
+  transport: StreamableHTTPServerTransport;
+  requests: Map<string | number, AbortSignal>;
+  active: number;
+  lastUsed: number;
+}
+
+export class McpSessions {
+  private readonly sessions = new Map<string, McpSession>();
+  constructor(private readonly hub: Hub) {}
+
+  async close(): Promise<void> {
+    const entries = [...this.sessions.values()];
+    this.sessions.clear();
+    await Promise.all(entries.map((entry) => entry.server.close()));
+  }
+
+  async handle(req: IncomingMessage, res: ServerResponse, body: Wire | undefined, agent: Agent): Promise<void> {
+    const hub = this.hub;
+    const now = Date.now();
+    for (const [id, entry] of this.sessions) {
+      if (hub.agents.get(entry.agent.id) !== entry.agent || (!entry.active && now - entry.lastUsed > 30 * 60_000)) {
+        this.sessions.delete(id);
+        await entry.server.close();
+      }
+    }
+    const id = req.headers['mcp-session-id'];
+    requireValue(id === undefined || typeof id === 'string', 'INVALID_ARGUMENTS');
+    let entry = typeof id === 'string' ? this.sessions.get(id) : undefined;
+    if (id) requireValue(entry && entry.agent === agent, 'NOT_FOUND', 404);
+    const ephemeral = !id && body?.method !== 'initialize';
+    if (!entry) {
+      requireValue(req.method === 'POST', 'METHOD_NOT_ALLOWED', 405);
+      requireValue(this.sessions.size < 1024, 'RATE_LIMITED', 429);
+      const requests = new Map<string | number, AbortSignal>();
+      const server = new Server(
+        { name: 'bananabrowse', version: SERVICE_VERSION },
+        { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+      );
+      server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+      server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+        const requestSignal = requests.get(extra.requestId);
+        const signal = requestSignal ? AbortSignal.any([requestSignal, extra.signal]) : extra.signal;
+        const capabilities = server.getClientCapabilities()?.elicitation;
+        const supported = capabilities && (capabilities.form !== undefined || !Object.keys(capabilities).length);
+        const elicit: Elicit | undefined = supported
+          ? async (prompt, options) => {
+              const remaining = options.deadline - hub.now();
+              requireValue(remaining > 0, 'COMMAND_EXPIRED');
+              try {
+                return await extra.sendRequest({ method: 'elicitation/create', params: prompt }, ElicitResultSchema, {
+                  timeout: remaining,
+                  signal: options.signal ?? signal,
+                });
+              } catch (error) {
+                if (options.signal?.aborted || signal.aborted) throw new Fault('COMMAND_CANCELLED');
+                if (error instanceof McpError && error.code === ErrorCode.RequestTimeout)
+                  throw new Fault('COMMAND_EXPIRED');
+                throw new Fault('ELICITATION_FAILED');
+              }
+            }
+          : undefined;
+        return callTool(request.params.name, request.params.arguments || {}, agent, hub, signal, elicit);
+      });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: ephemeral ? undefined : () => randomUUID(),
+        enableJsonResponse: ephemeral,
+        onsessioninitialized: (sessionId) => {
+          this.sessions.set(sessionId, entry!);
+        },
+      });
+      entry = { agent, server, transport, requests, active: 0, lastUsed: now };
+      await server.connect(transport);
+    }
+    const requestId = body?.method === 'tools/call' ? body.id : undefined;
+    if (typeof requestId === 'string' || typeof requestId === 'number')
+      requireValue(!entry.requests.has(requestId), 'INVALID_ARGUMENTS');
+    entry.active++;
+    entry.lastUsed = now;
+    const disconnected = new AbortController();
+    const closed = () => {
+      if (!res.writableFinished) disconnected.abort();
+    };
+    res.on('close', closed);
+    if (typeof requestId === 'string' || typeof requestId === 'number') {
+      entry.requests.set(requestId, disconnected.signal);
+    }
+    const streaming =
+      body?.method === 'tools/call' &&
+      (['pair_browser', 'request_session', 'request_handoff', 'close_tab'].includes(body.params?.name) ||
+        (body.params?.name === 'end_session' && body.params?.arguments?.close_tabs === true));
+    const keepalive = streaming
+      ? setInterval(() => {
+          if (
+            res.headersSent &&
+            !res.writableEnded &&
+            !res.destroyed &&
+            String(res.getHeader('content-type')).startsWith('text/event-stream') &&
+            !res.writableNeedDrain
+          ) {
+            res.write(': waiting for the user\n\n');
+          }
+        }, 15_000)
+      : null;
+    keepalive?.unref();
+    try {
+      await entry.transport.handleRequest(req, res, body);
+    } finally {
+      res.off('close', closed);
+      if (keepalive) clearInterval(keepalive);
+      entry.active--;
+      entry.lastUsed = Date.now();
+      if (requestId !== undefined) entry.requests.delete(requestId);
+      if (ephemeral || req.method === 'DELETE') {
+        if (typeof id === 'string') this.sessions.delete(id);
+        await entry.server.close();
+      }
+    }
   }
 }

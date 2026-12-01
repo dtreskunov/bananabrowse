@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { Store, hash } from '../store.js';
 import { createApp } from '../app.js';
 import { tools } from '../mcp.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   keyId,
   sign,
@@ -46,8 +47,21 @@ export async function start(options = {}) {
     store,
     base,
     hub: app.hub,
-    async mcp(agent = 'atlas', key = AGENT_KEY) {
-      const client = new Client({ name: 'fixture', version: '1' });
+    async mcp(agent = 'atlas', key = AGENT_KEY, { elicitation = true } = {}) {
+      const prompts = [];
+      let respond = async (request) => ({
+        action: 'accept',
+        content: request.params.requestedSchema.properties.close_on_completion ? { close_on_completion: true } : {},
+      });
+      const client = new Client(
+        { name: 'fixture', version: '1' },
+        { capabilities: elicitation ? { elicitation: { form: {} } } : {} },
+      );
+      if (elicitation)
+        client.setRequestHandler(ElicitRequestSchema, (request, extra) => {
+          prompts.push(request.params);
+          return respond(request, extra);
+        });
       await client.connect(
         new StreamableHTTPClientTransport(new URL(`${base}/mcp${agent ? `/${agent}` : ''}`), {
           requestInit: { headers: { Authorization: `Bearer ${key}` } },
@@ -65,6 +79,10 @@ export async function start(options = {}) {
       };
       return {
         client,
+        prompts,
+        onElicitation(callback) {
+          respond = callback;
+        },
         rawCall,
         async call(name, args = {}) {
           // Model task-local credentials; rawCall exercises missing/incorrect credentials.
@@ -98,7 +116,7 @@ export async function start(options = {}) {
 
 /** A scripted extension: registers, authenticates and speaks the v6 wire protocol. */
 export class FakeExtension {
-  constructor(base, { origin = EXTENSION, name = "Bob's Chrome", extensionVersion = '0.9.0' } = {}) {
+  constructor(base, { origin = EXTENSION, name = "Bob's Chrome", extensionVersion = '0.9.0.7' } = {}) {
     Object.assign(this, {
       base,
       origin,
@@ -291,9 +309,6 @@ export async function paired(fixture, options = {}) {
   await extension.sync();
   const agent = await fixture.mcp();
   const code = await extension.pairingCode();
-  const pairing = agent.call('pair_browser', { code });
-  const proposal = await extension.next('pairing.proposal');
-  extension.send({ type: 'pairing.decision', request_id: proposal.request_id, approved: true });
-  await pairing;
+  await agent.call('pair_browser', { code });
   return { extension, agent };
 }

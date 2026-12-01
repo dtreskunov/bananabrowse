@@ -6,6 +6,37 @@ Browsers register again and agents pair again.
 These notes cover DomAgent 6.x and the move to BananaBrowse 1.0. The DomAgent
 sections use today's BananaBrowse names for settings and files.
 
+## MCP elicitation prompts
+
+**Intentional trust-model change:** with extension 0.9.0.7 and the matching
+service, all agent-triggered pairing, session, handoff and explicit tab-close
+prompts use the MCP client's form elicitation callbacks. Local approval cards
+are no longer the decision surface for these operations. The extension still
+owns browser control, group membership and revocation. OAuth authorization
+bootstrap, browser permission dialogs and ambiguous Chrome reattachment remain
+local because there is no authorized originating MCP call for them.
+
+- **Detect:** clients without form support receive `ELICITATION_UNSUPPORTED`;
+  older extensions receive `CAPABILITY_UNAVAILABLE` with required version
+  0.9.0.7. Missing website permissions produce `PERMISSION_REQUIRED`.
+- **Upgrade:** stop active work, install the matching service and rebuilt
+  extension together, enable Website access in extension Settings, and
+  reconnect a client declaring `elicitation: { form: {} }`. Configure that
+  client to display every consent request to the correct user, never to
+  automatically approve it. Keep current database, pairings and task
+  credentials; no database or wire-version migration is needed. Proxies must
+  forward `Mcp-Session-Id` and allow authenticated GET/POST/DELETE on the MCP
+  endpoint for initialization, SSE callbacks, replies and cleanup.
+- **Verify:** with disposable synthetic tabs, decline a new session and check
+  that no group opens. Accept one with cleanup disabled, complete a handoff
+  through the client, then decline/cancel tab-close consent and verify the tab
+  stays open. Test callback cancellation and client disconnect. Do not use
+  real credentials or transactions for this verification.
+- **Rollback:** stop new work and restore both prior service and extension
+  builds. The database is unchanged; transport sessions are in memory and
+  clients reinitialize. A newer service never silently falls back to local
+  prompts when the client or extension lacks support.
+
 ## Service
 
 1. Stop the v5 service and keep its database file as a private backup (v6 refuses

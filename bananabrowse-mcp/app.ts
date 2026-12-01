@@ -14,7 +14,7 @@ import {
 } from '../shared/protocol.js';
 import { token, hash, type Store } from './store.js';
 import { Hub } from './hub.js';
-import { handleMcp } from './mcp.js';
+import { McpSessions } from './mcp.js';
 import type { Agent, Config } from './config.js';
 import { Fault, requireValue, failureCode, audit } from './errors.js';
 import { RateLimiter } from './rate.js';
@@ -77,6 +77,7 @@ export function createApp(store: Store, config: Config) {
   const hub = new Hub(store, config),
     now = config.now || Date.now;
   const oauth = config.oauthEnabled ? new OAuth(store, config, hub) : null;
+  const mcpSessions = new McpSessions(hub);
   const challenges = new Map<string, { origin: string; expires_at: number }>(),
     rates = new RateLimiter(now);
   let activeMcp = 0;
@@ -243,7 +244,9 @@ export function createApp(store: Store, config: Config) {
     }
     const mcp = /^\/mcp\/([a-z0-9-]{1,32})$/.exec(path);
     if (mcp || (path === '/mcp' && oauth)) {
-      const allowedMethod = artifactId ? ['GET', 'HEAD', 'DELETE'].includes(method!) : method === 'POST';
+      const allowedMethod = artifactId
+        ? ['GET', 'HEAD', 'DELETE'].includes(method!)
+        : ['GET', 'POST', 'DELETE'].includes(method!);
       if (mcp) requireValue(allowedMethod, 'METHOD_NOT_ALLOWED', 405);
       requireValue(!origin || origin === config.origin, 'NOT_AUTHORIZED', 403);
       const presented = /^Bearer ([^\s]+)$/.exec(req.headers.authorization || '')?.[1];
@@ -264,7 +267,7 @@ export function createApp(store: Store, config: Config) {
       }
       activeMcp++;
       try {
-        await handleMcp(req, res, await body(req), agent!, hub);
+        await mcpSessions.handle(req, res, method === 'POST' ? await body(req) : undefined, agent!);
       } finally {
         activeMcp--;
       }
@@ -285,6 +288,7 @@ export function createApp(store: Store, config: Config) {
       }),
     close: async () => {
       hub.close();
+      await mcpSessions.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
     },

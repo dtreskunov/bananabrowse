@@ -57,7 +57,7 @@ test('artifact store scopes, evicts, expires and persists blobs', () => {
 test('evaluate_script return_as artifact stores bytes for HTTP download and paged reads', async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion: '0.9.0.1' });
+  const { extension, agent } = await paired(fixture);
   const rows = Array.from({ length: 400 }, (_, index) => ({ id: index, name: `Run ✓ ${index}` }));
   extension.serve((command) => {
     if (command.args.artifact_encoding === 'base64')
@@ -156,6 +156,7 @@ test('artifact requests to an older extension fail before dispatch with the requ
   const pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Export data' });
   await extension.approveNext([{ key: 32, title: 'Data', url: 'https://example.test/data' }]);
   const tab = (await pending).tabs[0].tab_id;
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = '0.9.0';
   await assert.rejects(
     agent.call('evaluate_script', { tab_id: tab, description: DESCRIPTION, script: '1', return_as: 'artifact' }),
     (error) =>

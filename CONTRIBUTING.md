@@ -274,8 +274,11 @@ Formatting and linting match nanoclaw-v2 and are configured at the repository ro
   operation names live in `shared/protocol.ts`.
 - Use the shared `Wire` type for untrusted or loosely shaped JSON (wire messages,
   tool arguments) and real interfaces for the service's own state.
-- Do not reintroduce stdio authorization bypasses, raw CDP forwarding, direct
-  credential fallback, or remote control approval.
+- Do not reintroduce stdio authorization bypasses, raw CDP forwarding or direct
+  credential fallback. Agent-triggered consent uses explicit MCP form
+  elicitation; never infer acceptance, accept agent-supplied approval flags,
+  or silently fall back to local prompts. OAuth bootstrap and browser OS
+  permissions remain local.
 - Proof transcripts bind the service origin and a fresh nonce. Every agent lookup is
   scoped to its own pairings; unknown and foreign IDs look the same. Human waits must
   not block heartbeat processing.

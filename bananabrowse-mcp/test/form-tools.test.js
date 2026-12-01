@@ -21,10 +21,11 @@ test('snapshot budgets retain ranked form controls before repetitive page text',
 async function setup(t, extensionVersion = '0.9.0.5') {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { extension, agent } = await paired(fixture, { extensionVersion });
+  const { extension, agent } = await paired(fixture);
   const pending = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Disposable form' });
   await extension.approveNext([{ key: 901, title: 'Form', url: 'https://example.test/form' }]);
   const session = await pending;
+  fixture.hub.online(extension.browser_id).browser_info.extension_version = extensionVersion;
   return { fixture, extension, agent, tab_id: session.tabs[0].tab_id };
 }
 

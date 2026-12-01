@@ -90,7 +90,10 @@ One server per extension install. Changing the server domain wipes the identity
 4. The pairing persists until revoked in the window (Settings → Paired agents)
    or by the operator CLI.
 
-The code is only an invitation; the local Approve is the trust decision. Codes
+The code is only an invitation. For `pair_browser`, an MCP form acceptance is
+the trust decision; the MCP client is responsible for showing it to the correct
+person. OAuth bootstrap still uses the local approval because no authorized MCP
+connection exists yet. Codes
 are stored as keyed hashes, never logged, and guessing is rate-limited per agent.
 
 ## 4. Data model
@@ -157,10 +160,10 @@ execution: `idle | running | waiting_for_human`. That is the whole state machine
 | User opens the window (toolbar, or at startup if enabled) | Connect. The extension reports all known groups; live ones reattach immediately (opening the window is consent). Sessions whose group is gone are deleted |
 | User closes the window | Generic browser "Leave site?" confirmation, then `bye` and close 1000. Sessions become `detached` and agent calls fail `BROWSER_OFFLINE` |
 | Minimize or unfocus the window | No effect |
-| Agent `request_session` with a new task key | Fails immediately if the browser is offline. Otherwise: system notification, plus a request card in the window |
+| Agent `request_session` with a new task key | Fails immediately if the browser is offline. Otherwise: MCP elicitation form with purpose, starting URLs and cleanup choice |
 | Agent retries `request_session` with the same key and original arguments | Recovers the committed session/token without creating another group, even offline |
 | User approves | Group created in the last-focused normal window without stealing focus; tabs open in the background, are protected, then navigate. Completion cleanup is checked by default, chosen only by the user and persisted locally |
-| User declines or ignores the request | `DECLINED` or `TIMEOUT` |
+| User declines, cancels or ignores the request | `ACTION_DECLINED`, `ACTION_CANCELLED` or `COMMAND_EXPIRED`; no authority is granted |
 | A tab joins the group (user drag, context menu **Add to <group>**, or a website opening it from a grouped tab) | Tab granted with a fresh `t` ID |
 | Tab dragged out or closed | Grant revoked; unstarted work cancelled |
 | User ungroups or closes the group | Session ends and is deleted |
@@ -206,10 +209,11 @@ A healthy connection is silent: there is no header. The window title is
 - **Connection strip:** only when not connected. "Connecting…" on first start;
   otherwise an amber strip, "Offline: can't reach <server>. Agents can't reach
   this browser.", with Retry.
-- **Requests:** pairing proposals, session requests (agent, purpose, starting
-  URLs with origins emphasized, Approve/Decline), handoffs
-  (instructions, Done/Cancel) and close requests (the agent's description and
-  the affected tabs, Close/Keep open). Always on top of the list.
+- **Requests:** OAuth bootstrap pairing and ambiguous browser-restart matching
+  retain local controls. Agent-triggered pairing, sessions and explicit tab
+  closures are approved through MCP elicitation, not duplicate window buttons.
+  Handoffs show the tab and instructions here, with completion in the client's
+  elicitation form. OS website permissions remain browser-local.
 - **Agents:** one flat list, one row per paired agent with a status of
   **Needs you**, **Working**, **n sessions** or **Idle**. Attached sessions and
   their tabs nest under the agent; clicking a tab focuses it. The heading has

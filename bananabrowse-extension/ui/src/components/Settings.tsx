@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { act, busy, controller, api, browserName } from '../runtime';
+import { act, busy, controller, api, browserName, requestSitePermission } from '../runtime';
 import { hostOf } from '../presentation';
 import type { Agent, Snapshot } from '../presentation';
 import { Dot } from './Primitives';
@@ -10,7 +10,9 @@ declare const BUILD_VERSION: string;
 export function Settings({ snapshot, close, pair }: { snapshot: Snapshot; close: () => void; pair: () => void }) {
   const [name, setName] = useState(snapshot.identity!.name);
   const [scripts, setScripts] = useState<boolean | null>(null);
+  const [sites, setSites] = useState<boolean | null>(null);
   useEffect(() => {
+    void api.permissions.contains({ origins: ['http://*/*', 'https://*/*'] }).then(setSites);
     if (browserName === 'firefox') void api.permissions.contains({ permissions: ['userScripts'] }).then(setScripts);
   }, []);
   return (
@@ -87,6 +89,25 @@ export function Settings({ snapshot, close, pair }: { snapshot: Snapshot; close:
         />
         Open BananaBrowse when the browser starts
       </label>
+      <div class="field">
+        <span class="label">Website access</span>
+        {sites ? (
+          <span>Enabled</span>
+        ) : (
+          <button
+            disabled={busy.value !== null}
+            onClick={() =>
+              void act('Enabling website access', async () => {
+                await requestSitePermission();
+                setSites(true);
+              })
+            }
+          >
+            Enable website access
+          </button>
+        )}
+        <p class="muted small">Required before sessions approved through MCP elicitation can open.</p>
+      </div>
       {browserName === 'firefox' && (
         <div class="field">
           <span class="label">Page scripts</span>

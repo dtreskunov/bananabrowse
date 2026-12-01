@@ -262,12 +262,9 @@ test('one OAuth identity drives two browser registrations; unpairing one preserv
   const agent = await fixture.mcp(null, tokens.access_token);
   const second = await extensionFor(fixture, 'Second browser');
   const code = await second.pairingCode('AB12-CD34');
-  const pairing = agent.call('pair_browser', { code });
-  const proposal = await second.next('pairing.proposal');
-  assert.equal(proposal.agent.id, tokens.agentId);
   assert.equal(fixture.store.paired(tokens.agentId, second.browser_id), false);
-  second.send({ type: 'pairing.decision', request_id: proposal.request_id, approved: true });
-  await pairing;
+  await agent.call('pair_browser', { code });
+  assert.match(agent.prompts.at(-1).message, /Second browser/);
   assert.deepEqual(
     new Set((await agent.call('list_browsers')).map((browser) => browser.browser_id)),
     new Set([first.browser_id, second.browser_id]),

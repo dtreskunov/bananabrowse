@@ -47,7 +47,7 @@ test('all session and tab tools require a private capability; new tasks require 
 test("tasks sharing agent credentials cannot operate on or end each other's groups", async (t) => {
   const fixture = await start();
   t.after(() => fixture.close());
-  const { agent, extension } = await paired(fixture, { extensionVersion: '0.9.0.2' });
+  const { agent, extension } = await paired(fixture);
   const otherTask = await fixture.mcp();
   const firstArgs = requestArgs(extension.browser_id, 'First task');
   const secondArgs = requestArgs(extension.browser_id, 'Second task');
@@ -106,6 +106,7 @@ test("tasks sharing agent credentials cannot operate on or end each other's grou
   extension.serve((command) => {
     assert(!Object.hasOwn(command, 'session_token'));
     assert(!Object.hasOwn(command.args, 'session_token'));
+    if (command.operation === 'end_session') return { tabs_closed: 0 };
     return { text: 'Owned task content' };
   });
   assert.equal(
@@ -209,6 +210,7 @@ test('session tokens and request recovery survive service restart without exposi
       )[0].tab_id,
       session.tabs[0].tab_id,
     );
+    extension.serve(() => ({ tabs_closed: 0 }));
     await resumed.rawCall('end_session', { session_id: session.session_id, session_token: session.session_token });
     await fixture.close();
     fixture = await start({ db });
@@ -254,6 +256,7 @@ test('recovery records follow live sessions, retain ended keys for seven days an
   now += 2 * 86_400_000;
   fixture.store.sweep();
   assert.equal((await agent.rawCall('request_session', args)).session_token, session.session_token);
+  extension.serve(() => ({ tabs_closed: 0 }));
   await agent.rawCall('end_session', { session_id: session.session_id, session_token: session.session_token });
   const record = fixture.store.sessionRequest('atlas', args.request_key);
   assert.equal(record.session_id, null);

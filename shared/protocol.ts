@@ -106,6 +106,7 @@ export const ARTIFACT_TEXT_MIME = /^(?:text\/|application\/(?:json|x-ndjson)$)/;
 export const ARTIFACT_ID_PATTERN = /^a[0-9A-Za-z_-]{22}$/;
 /** Lowest extension version that understands each optional capability. */
 export const EXTENSION_FEATURES = Object.freeze({
+  mcp_elicitation: '0.9.0.7',
   artifacts: '0.9.0.1',
   close_tabs: '0.9.0.1',
   query_all: '0.9.0.2',

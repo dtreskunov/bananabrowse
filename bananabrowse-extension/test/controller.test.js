@@ -51,6 +51,11 @@ function fixture({ groups = [], tabs = [], values = {}, run = false, firefox = t
     },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {} },
     runtime: { getURL: (path) => path },
+    permissions: {
+      async contains() {
+        return true;
+      },
+    },
     ...(firefox
       ? {
           sessions: {
@@ -347,6 +352,80 @@ test('session approval defaults to completion cleanup and persists the user choi
   }
 });
 
+test('MCP-approved session requests open without a second local prompt and preserve cleanup=false', async () => {
+  const { controller, sent, saved } = fixture();
+  controller.adapter.lastNormalWindow = async () => 1;
+  controller.api.tabs.create = async () => ({ id: 1 });
+  controller.api.tabs.group = async () => 5;
+  controller.sessionRequest({
+    request_id: A,
+    expires_at: Date.now() + 60_000,
+    agent: { id: 'atlas', name: 'Atlas' },
+    purpose: 'Synthetic task',
+    title: 'Synthetic session',
+    urls: [],
+    mcp_elicitation: true,
+    close_on_completion: false,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().requests.length, 0);
+  assert.equal(saved.sessions[0].closeOnCompletion, false);
+  assert.equal(sent.at(-1).type, 'session.decision');
+  assert.equal(sent.at(-1).approved, true);
+});
+
+test('MCP consent never bypasses browser OS website permissions', async () => {
+  const { controller, sent } = fixture();
+  controller.api.permissions.contains = async () => false;
+  controller.report = () => {};
+  controller.sessionRequest({
+    request_id: A,
+    expires_at: Date.now() + 60_000,
+    agent: { id: 'atlas', name: 'Atlas' },
+    purpose: 'Synthetic task',
+    title: 'Synthetic session',
+    urls: [],
+    mcp_elicitation: true,
+    close_on_completion: true,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.at(-1), {
+    type: 'session.decision',
+    request_id: A,
+    approved: false,
+    error: 'PERMISSION_REQUIRED',
+  });
+  assert.equal(controller.sessions.size, 0);
+});
+
+test('elicited close and handoff prepare without local controls but cannot execute before command.execute', async () => {
+  for (const operation of ['close_tab', 'request_handoff']) {
+    const f = liveFixture();
+    const request_id = '22222222-2222-4222-8222-222222222222';
+    const args = operation === 'close_tab' ? { tab_id: 't1' } : { instructions: 'Review synthetic tab' };
+    f.controller.enqueue({
+      request_id,
+      session_id: 's1',
+      tab_id: operation === 'request_handoff' ? 't1' : null,
+      operation,
+      args,
+      description: 'Synthetic action',
+      wait_timeout_ms: 60_000,
+      mcp_elicitation: true,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.controller.snapshot().closures.length, 0);
+    assert(f.sent.some((message) => message.type === 'command.ready'));
+    assert(!f.sent.some((message) => message.type === 'result'));
+    if (operation === 'request_handoff') {
+      assert.equal(f.controller.snapshot().handoffs[0].mcp_elicitation, true);
+      assert.throws(() => f.controller.decideHandoff(request_id, 'done'), /INVALID_ARGUMENT/);
+    }
+    f.controller.cancelCommand({ request_id });
+    assert.equal(f.controller.snapshot().handoffs.length, 0);
+    assert.equal(f.sent.at(-1).error.code, 'COMMAND_CANCELLED');
+  }
+});
 test('completion consent closes only owned, tracked, unpinned tabs still in the group', async () => {
   const f = liveFixture({
     tabs: [

@@ -213,8 +213,15 @@ export class OAuth {
                 ['INVALID_JSON', 'CONTENT_TYPE_REQUIRED', 'PAYLOAD_TOO_LARGE'].includes(error.code)
               ? new OAuthFault('invalid_request', 'Invalid request body.', error.status)
               : new OAuthFault('server_error', 'Authorization server error.', 500);
-      if (fault.code === 'invalid_client') res.setHeader('WWW-Authenticate', 'Basic realm="BananaBrowse OAuth"');
-      json(res, fault.status, { error: fault.code, error_description: fault.description });
+      if (path === '/oauth/authorize' && fault.code === 'invalid_client') {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>BananaBrowse sign-in expired</title><h1>BananaBrowse sign-in expired</h1>
+<p>This app's registration is no longer valid. Return to the app and restart sign-in with a fresh registration.</p></html>`);
+      } else {
+        if (fault.code === 'invalid_client') res.setHeader('WWW-Authenticate', 'Basic realm="BananaBrowse OAuth"');
+        json(res, fault.status, { error: fault.code, error_description: fault.description });
+      }
     }
     return true;
   }

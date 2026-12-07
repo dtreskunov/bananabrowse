@@ -157,6 +157,38 @@ test('OAuth is opt-in; discovery challenges and API-key endpoints remain compati
   assert.equal((await mcpRequest(fixture, AGENT_KEY)).status, 401);
 });
 
+test('An expired registration shows a local recovery page and a fresh registration can pair', async (t) => {
+  let now = Date.now();
+  const fixture = await start({ oauthEnabled: true, now: () => now });
+  t.after(() => fixture.close());
+  const old = await register(fixture);
+  now += 24 * 60 * 60_000;
+  const params = new URLSearchParams({
+    client_id: old.client_id,
+    redirect_uri: REDIRECT,
+    response_type: 'code',
+    code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update('expired').digest('base64url'),
+  });
+  const response = await fetch(`${fixture.base}/oauth/authorize?${params}`, { redirect: 'manual' });
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.get('www-authenticate'), null);
+  assert.equal(response.headers.get('location'), null);
+  assert.match(response.headers.get('content-type'), /^text\/html/);
+  assert.match(await response.text(), /restart sign-in with a fresh registration/);
+  const tokenError = await postForm(fixture, '/oauth/token', { client_id: old.client_id });
+  assert.equal(tokenError.status, 401);
+  assert.match(tokenError.headers.get('www-authenticate'), /^Basic /);
+  assert.equal((await tokenError.json()).error, 'invalid_client');
+
+  const fresh = await register(fixture);
+  assert.notEqual(fresh.client_id, old.client_id);
+  const extension = await extensionFor(fixture);
+  t.after(() => extension.close());
+  const { access_token } = await tokensFor(fixture, fresh, extension);
+  assert.equal((await mcpRequest(fixture, access_token)).status, 200);
+});
+
 test('DCR validates metadata, defaults to Basic auth and stores only secret hashes', async (t) => {
   const fixture = await start({ oauthEnabled: true });
   t.after(() => fixture.close());

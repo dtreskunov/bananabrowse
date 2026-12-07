@@ -73,7 +73,9 @@ Protocol and lifecycle:
   the existing DB. Pending consent pages do not; restart authorization if needed.
   Existing schema-6 databases gain additive OAuth tables without losing data.
 - DCR and authorization/token requests are rate-limited. Registrations without an
-  identity expire after 24 hours; the server caps registrations and identities at
+  identity expire after 24 hours. If an older sign-in URL reports an invalid
+  registration, restart sign-in from the client with a fresh registration.
+  The server caps registrations and identities at
   10,000 each, pending forms at 1,000, and token records at 100,000.
 
 Expose `/.well-known/oauth-*`, `/oauth/*` and `/mcp` through the HTTPS reverse

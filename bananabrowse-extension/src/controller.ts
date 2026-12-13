@@ -88,6 +88,7 @@ interface Session {
   candidates?: Candidate[];
   startTabs?: number[];
   startUrls?: string[];
+  startNavigation?: Map<number, string>;
   color?: GroupColor;
   painted?: `${chrome.tabGroups.Color}`;
   closeOnCompletion: boolean;
@@ -1083,6 +1084,12 @@ export class Controller {
         documentGeneration: 0,
         scriptWorldId: `bananabrowse-${session.client_id}`,
       };
+      const start = session.startNavigation?.get(current.id);
+      if (start) {
+        // Report the approved start URL from the first sync so agents can wait for it immediately.
+        tab.navigation = { from: tab.url, url: start };
+        tab.pageState = 'loading';
+      }
       this.knownTabs.delete(current.id);
       await this.adapter.protect(tab.tabId, tab.protected_origins);
       if (ordinary) await this.adapter.attach(tab.tabId).catch((error) => this.report(error));
@@ -1446,6 +1453,17 @@ export class Controller {
   }
   async commitPending(session: Session, sessionId: string) {
     validId(sessionId);
+    const urls = session.startUrls || [];
+    session.startNavigation = new Map();
+    (session.startTabs || []).forEach((tabId, index) => {
+      if (index >= urls.length) return;
+      try {
+        session.startNavigation!.set(tabId, navigationUrl(urls[index], this.protectedOrigins));
+        // eslint-disable-next-line no-catch-all/no-catch-all -- each start URL is independent; failures are reported, the rest still open
+      } catch (error) {
+        this.report(error);
+      }
+    });
     Object.assign(session, { session_id: sessionId, state: 'attached', request_id: null });
     delete session.startTabs;
     this.addFeed({
@@ -1457,19 +1475,19 @@ export class Controller {
     });
     await this.refresh();
     // Protection is installed before any starting URL loads.
-    const urls = session.startUrls || [];
-    const tabs = [...session.tabs.values()];
-    for (let index = 0; index < urls.length && index < tabs.length; index++) {
+    for (const [tabId, url] of session.startNavigation) {
+      const tab = session.tabs.get(tabId);
+      if (!tab) continue;
       try {
-        const url = navigationUrl(urls[index], this.protectedOrigins);
-        tabs[index].navigation = { from: tabs[index].url, url };
-        tabs[index].pageState = 'loading';
-        await this.api.tabs.update(tabs[index].tabId, { url });
+        tab.navigation = { from: tab.navigation?.from ?? tab.url, url };
+        tab.pageState = 'loading';
+        await this.api.tabs.update(tabId, { url });
         // eslint-disable-next-line no-catch-all/no-catch-all -- each start URL is independent; failures are reported, the rest still open
       } catch (error) {
         this.report(error);
       }
     }
+    delete session.startNavigation;
     delete session.startUrls;
     this.buildMenus();
     this.persistSoon();
@@ -1941,7 +1959,9 @@ export class Controller {
         continue;
       }
       if (event !== 'navigation' && event !== 'navigation_pending') continue;
-      if (event === 'navigation_pending') {
+      // Firefox can report the new tab's initial about:blank load after a start URL navigation was requested.
+      const initialBlank = destination === 'about:blank' && tab.navigation?.from === 'about:blank';
+      if (event === 'navigation_pending' && !initialBlank) {
         tab.navigation = null;
         if (/^https?:/.test(destination || '')) {
           const url = navigableUrl(destination!, this.protectedOrigins);

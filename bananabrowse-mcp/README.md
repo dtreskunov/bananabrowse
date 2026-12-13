@@ -1,6 +1,6 @@
 # BananaBrowse service (v6)
 
-Self-hosted MCP server and browser hub. Service **1.0.0-beta.7**, wire **v6**,
+Self-hosted MCP server and browser hub. Service **1.0.0-beta.8**, wire **v6**,
 SQLite schema **6**. Node 22.13+ (built-in `node:sqlite`). See
 [architecture](../docs/ARCHITECTURE.md).
 
@@ -295,19 +295,22 @@ If two selector probes do not resolve a target, stop guessing. Try exact
 inspection when necessary. Playwright `:has-text`, `:text-is`, and `text=`
 selectors are not CSS and are not accepted.
 
-Form reads expose `value_present`, HTML `valid`/validation flags and
-`value_redacted`, never field values. Native validity is separately named
+Form reads expose the current `value` (first 1000 characters, with
+`value_truncated` when longer), `value_present`, `checked` for checkboxes and
+radios, and HTML `valid`/validation flags. BananaBrowse does not redact page
+content: an agent that can run `evaluate_script` can read any field anyway, so
+treat granting a tab as granting its data. Native validity is separately named
 `native_validity`; `aria_invalid` and `application_validation` report application
 state (`invalid` or `not_reported`, never accepted). For example a phone field
 can have `native_validity.valid:true` and `aria_invalid:"true"` simultaneously.
-Associated, visible `validation_messages` are bounded and redact field values,
-including echoes in linked labels/helpers; native browser validation messages
-are not returned. `get_text` on an input
-explicitly returns `empty_reason:"VALUE_REDACTED"`. `type_text` returns an
-`input_state` receipt with presence, exact match, changed state and validity.
+Associated, visible `validation_messages` are bounded; native browser
+validation messages are not returned. `get_text` on an input returns its value
+with `text_source:"value"` (`empty_reason:"EMPTY_VALUE"` when blank).
+`type_text` returns an `input_state` receipt with the resulting value,
+presence, exact match, changed state and validity.
 For known site formatting supply `expected_value` explicitly; BananaBrowse
 does not guess that an arbitrary changed value was accepted. A mismatch remains
-an uncertain mutation with safe state, not a success or an automatic retry.
+an uncertain mutation with its observed state, not a success or an automatic retry.
 HTML validity and DOM equality do not prove application-level acceptance.
 
 `inspect_form` (extension 0.9.0.6) reads the document, or one `selector` or
@@ -410,23 +413,26 @@ iframes, closed shadow roots and extension controls are excluded.
 
 Selectors are site-specific; use a snapshot or read-only inspection to discover
 them. Field selectors are relative to each row, including its open shadow roots;
-`:scope` selects the row itself. Each field must match at most one rendered
-element. Omit `attribute` for rendered text, with editable values and hidden
-content redacted. Attributes are limited to `href`, `src`, `title`, `alt`,
-`datetime`, `aria-label`, `id`, `class`, `type`, `name`, and `role`. Safe
-attributes remain available on form controls; their text/value and HTML are
-not exposed. `href`/`src`
+`:scope` selects the row itself. Omit `attribute` for rendered text (hidden
+content is skipped); on inputs, textareas, selects and editable regions it
+reads the current value. Attributes are limited to `href`, `src`, `title`,
+`alt`, `datetime`, `aria-label`, `id`, `class`, `type`, `name`, and `role`.
+`href`/`src`
 are resolved against the element's base URL and restricted to HTTP(S).
 
 Results contain `document`, `scope`, `rows`, `matched_count`, `returned_count`,
 `rows_truncated`, `field_issues` and `truncated`. Counts cover rendered,
 in-scope rows present at extraction time, not the site's total dataset.
 `field_issues` names the zero-based row, field, and reason (`missing`,
-`redacted`, `unsupported_url`, or `text_truncated`). Unavailable values are
-`null`; empty rendered text is `""`. Missing fields are not mistaken for
-complete extraction. Multiple matches fail with `ELEMENT_AMBIGUOUS`, including
-`query_field` and `row_index`; invalid field selectors report the same location
-with `INVALID_SELECTOR`. No rows yields `ELEMENT_NOT_FOUND`, or `WAIT_TIMEOUT`
+`ambiguous`, `unsupported_url`, or `text_truncated`; extensions before 0.9.0.8
+may also report `redacted`). Unavailable values are `null`; empty rendered text
+is `""`. Missing fields are not mistaken for complete extraction. When a field
+selector matches several elements in a row that all yield the same value (for
+example an item's image link and title link), that value is returned. If they
+differ, the field is `null` with reason `ambiguous` and `matches`; the other
+fields and rows are still returned, so narrow that field's selector. Invalid
+field selectors fail with `INVALID_SELECTOR`, including `query_field` and
+`row_index`. No rows yields `ELEMENT_NOT_FOUND`, or `WAIT_TIMEOUT`
 with `last_error` after a positive wait.
 
 Limits: 1–20 fields, 50 rows by default (maximum 100), and 4000 characters per

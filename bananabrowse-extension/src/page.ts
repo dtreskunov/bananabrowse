@@ -5,6 +5,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
   const nonce = () =>
     [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
   const documentKey = '__bananabrowseDocumentNonce';
+  const MAX_VALUE_CHARS = 1000;
   if (!(globalThis as any)[documentKey]) (globalThis as any)[documentKey] = nonce();
   if (args.document_nonce && args.document_nonce !== (globalThis as any)[documentKey]) return { error: 'TARGET_STALE' };
   if (args.document && args.document !== (globalThis as any)[documentKey]) {
@@ -62,21 +63,16 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
     }
     return true;
   };
-  const textOf = (element: any, limit = 10_000, redactEditable = false, redactValues = redactEditable) => {
-    let remaining = limit + (redactValues ? privateValues[0]?.length || 0 : 0);
+  const textOf = (element: any, limit = 10_000) => {
+    let remaining = limit;
     const read = (node: any): string => {
       if (remaining <= 0) return '';
       if (node.nodeType === 3) {
-        const value = (redactValues ? redactText(node.textContent) : node.textContent).slice(0, remaining);
+        const value = node.textContent.slice(0, remaining);
         remaining -= value.length;
         return value;
       }
-      if (
-        node.nodeType !== 1 ||
-        ignored(node) ||
-        (redactEditable && node.isContentEditable) ||
-        node.matches('script,style,noscript,input,textarea,select')
-      )
+      if (node.nodeType !== 1 || ignored(node) || node.matches('script,style,noscript,input,textarea,select'))
         return '';
       const style = getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return '';
@@ -84,14 +80,19 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       const children = assigned?.length ? assigned : (node.shadowRoot || node).childNodes;
       return [...children].map(read).join('') + (style.display === 'block' || node.tagName === 'BR' ? '\n' : '');
     };
-    const text = read(element).trim();
-    return (redactValues ? redactText(text) : text).slice(0, limit);
+    return read(element).trim().slice(0, limit);
   };
-  const textData = (element: any, redactEditable = false) => {
+  const textData = (element: any) => {
     const limit = args.max_text_chars ?? 4000;
-    const sample = textOf(element, limit + 1, redactEditable);
+    const sample = textOf(element, limit + 1);
     return { text: sample.slice(0, limit), text_truncated: sample.length > limit };
   };
+  const fieldValue = (element: any): string | null =>
+    element.isContentEditable
+      ? element.textContent
+      : element.matches('input,textarea,select') && typeof element.value === 'string'
+        ? element.value
+        : null;
   const roots: (Document | ShadowRoot)[] = [document];
   const all: any[] = [];
   const needsTree =
@@ -108,23 +109,6 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       if (element.shadowRoot) roots.push(element.shadowRoot);
     }
   }
-  // Labels and application errors can echo values outside the editable node.
-  const privateValues = [
-    ...new Set<string>(
-      all
-        .filter(
-          (element) =>
-            (element.matches('input,textarea,select') || element.isContentEditable) &&
-            !(element.matches('input[type="checkbox"],input[type="radio"]') && !element.hasAttribute('value')),
-        )
-        .map((element) => (element.isContentEditable ? element.textContent : element.value))
-        .filter((value) => typeof value === 'string' && value.length),
-    ),
-  ].sort((a, b) => b.length - a.length);
-  const privatePattern = privateValues.length
-    ? new RegExp(privateValues.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
-    : null;
-  const redactText = (text: string) => (privatePattern ? text.replace(privatePattern, '[redacted]') : text);
   const contains = (container: any, element: any) => {
     for (let node = element; node; node = parent(node)) if (node === container) return true;
     return false;
@@ -157,25 +141,25 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       } as Record<string, string | null>
     )[element.tagName] ||
     (element.isContentEditable ? 'textbox' : null);
-  const nameOf = (element: any, redactValues = true) => {
+  const nameOf = (element: any) => {
     const labelled = element
       .getAttribute('aria-labelledby')
       ?.split(/\s+/)
       .map((id: string) => element.getRootNode().getElementById(id))
       .filter(Boolean)
-      .map((label: any) => textOf(label, 10_000, true, false))
+      .map((label: any) => textOf(label))
       .join(' ');
     const name =
       labelled ||
       element.getAttribute('aria-label') ||
-      [...(element.labels || [])].map((label) => textOf(label, 10_000, true, false)).join(' ') ||
+      [...(element.labels || [])].map((label) => textOf(label)).join(' ') ||
       element.getAttribute('alt') ||
       element.getAttribute('title') ||
       (element.matches('input,textarea,select') || element.isContentEditable
         ? element.getAttribute('placeholder')
-        : textOf(element, 10_000, true, false)) ||
+        : textOf(element)) ||
       '';
-    return (redactValues ? redactText(name) : name).replace(/\s+/g, ' ').trim().slice(0, 500);
+    return name.replace(/\s+/g, ' ').trim().slice(0, 500);
   };
   const disabled = (element: any) => element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true';
   const readonly = (element: any) => element.readOnly || element.getAttribute('aria-readonly') === 'true';
@@ -226,7 +210,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       'aria-errormessage',
       ...(applicationInvalid || element.validity?.valid === false ? ['aria-describedby'] : []),
     ])
-      .map((node) => textOf(node, 240, true))
+      .map((node) => textOf(node, 240))
       .filter(Boolean);
     if (
       (applicationInvalid || element.validity?.valid === false) &&
@@ -235,7 +219,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       for (const node of element.parentElement?.querySelectorAll(
         '[role="alert"],.invalid-feedback,.field-error,[data-error]',
       ) || []) {
-        if (visible(node) && !ignored(node)) messages.push(textOf(node, 240, true));
+        if (visible(node) && !ignored(node)) messages.push(textOf(node, 240));
         if (messages.length >= 3) break;
       }
     }
@@ -257,9 +241,16 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
             .map((key) => [key, true]),
         )
       : null;
+    const value = fieldValue(element);
     return {
-      value_redacted: true,
-      value_present: Boolean(element.isContentEditable ? element.textContent : element.value),
+      ...(value === null
+        ? {}
+        : {
+            value: value.slice(0, MAX_VALUE_CHARS),
+            ...(value.length > MAX_VALUE_CHARS ? { value_truncated: true } : {}),
+          }),
+      value_present: Boolean(value),
+      ...(element.matches('input[type="checkbox"],input[type="radio"]') ? { checked: element.checked } : {}),
       aria_invalid: ariaInvalid,
       application_validation: applicationInvalid ? 'invalid' : 'not_reported',
       ...(messages.length ? { validation_messages: [...new Set(messages)].filter(Boolean).slice(0, 3) } : {}),
@@ -427,7 +418,6 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       ...flags,
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       viewport,
-      value_redacted: element.matches('input,textarea,select') || element.isContentEditable,
       ...formState(element),
       ...hiddenDetails,
       ...(activation.label
@@ -493,7 +483,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       chosen = candidates.filter((element) => selected.has(element));
     }
     const elements = chosen.map(elementRow);
-    const text = textData(scope, true);
+    const text = textData(scope);
     const elementsTruncated = candidates.length > elements.length;
     return {
       document: (globalThis as any)[documentKey],
@@ -533,10 +523,8 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
         (!args.role || roleOf(element) === args.role) &&
         (!args.label ||
           ((element.matches('input,textarea,select') || element.isContentEditable) &&
-            nameOf(element, false) === args.label)) &&
-        (!args.text ||
-          nameOf(element, false) === args.text ||
-          textOf(element, 10_000, true, false).replace(/\s+/g, ' ').trim() === args.text) &&
+            nameOf(element) === args.label)) &&
+        (!args.text || nameOf(element) === args.text || textOf(element).replace(/\s+/g, ' ').trim() === args.text) &&
         (args.selector || args.role || args.label || args.text || actionable(element)),
     );
     if (args.text) {
@@ -579,12 +567,14 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       const constraints = Object.fromEntries(
         ['pattern', 'min', 'max', 'step', 'minlength', 'maxlength', 'inputmode', 'autocomplete']
           .filter((key) => element.hasAttribute(key))
-          .map((key) => [key, redactText(element.getAttribute(key)).slice(0, 500)]),
+          .map((key) => [key, element.getAttribute(key).slice(0, 500)]),
       );
       const options = element.matches('select')
         ? [...element.options].slice(0, 20).map((option, index) => ({
             index,
-            label: redactText(option.label).slice(0, 160),
+            label: option.label.slice(0, 160),
+            value: option.value.slice(0, 160),
+            selected: option.selected,
             disabled: option.disabled || Boolean(option.parentElement?.matches('optgroup:disabled')),
           }))
         : undefined;
@@ -595,7 +585,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       const activation = activationLabel(element).label;
       const descriptions = linked(element, ['aria-describedby'])
         .slice(0, 3)
-        .map((node) => textOf(node, 240, true))
+        .map((node) => textOf(node, 240))
         .filter(Boolean);
       return {
         ...elementRow(element),
@@ -712,41 +702,44 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
             return { error: 'INVALID_SELECTOR', query_field: name, row_index: rowIndex };
           throw error;
         }
-        if (targets.length > 1) return { error: 'ELEMENT_AMBIGUOUS', query_field: name, row_index: rowIndex };
-        const target = targets[0];
-        const issue = (reason: QueryFieldIssue['reason']) => {
-          values[name] = null;
-          fieldIssues.push({ row: rowIndex, field: name, reason });
-        };
-        if (!target) {
-          issue('missing');
-        } else if (
-          !field.attribute &&
-          (target.matches('input,textarea,select') || ('isContentEditable' in target && target.isContentEditable))
-        ) {
-          issue('redacted');
-        } else if (field.attribute) {
-          const raw = target.getAttribute(field.attribute);
-          if (raw === null) issue('missing');
-          else if (['href', 'src'].includes(field.attribute)) {
+        type Extracted = { value: string | null; reason?: QueryFieldIssue['reason'] };
+        const limit = args.max_text_chars ?? 4000;
+        const extract = (target: Element): Extracted => {
+          if (field.attribute) {
+            const raw = target.getAttribute(field.attribute);
+            if (raw === null) return { value: null, reason: 'missing' };
+            if (!['href', 'src'].includes(field.attribute)) return { value: raw };
             let url: URL;
             try {
               url = new URL(raw, target.baseURI);
             } catch (error) {
               if (!(error instanceof TypeError)) throw error;
-              issue('unsupported_url');
-              continue;
+              return { value: null, reason: 'unsupported_url' };
             }
-            if (['http:', 'https:'].includes(url.protocol)) values[name] = url.href;
-            else issue('unsupported_url');
-          } else values[name] = raw;
-        } else {
-          const limit = args.max_text_chars ?? 4000;
-          const sample = textOf(target, limit + 1, true);
+            return ['http:', 'https:'].includes(url.protocol)
+              ? { value: url.href }
+              : { value: null, reason: 'unsupported_url' };
+          }
+          const sample = fieldValue(target) ?? textOf(target, limit + 1);
           let text = sample.slice(0, limit);
           if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-          values[name] = text;
-          if (sample.length > text.length) fieldIssues.push({ row: rowIndex, field: name, reason: 'text_truncated' });
+          return sample.length > text.length ? { value: text, reason: 'text_truncated' } : { value: text };
+        };
+        // Duplicate matches carrying the same data (e.g. image and title links to one item) are not ambiguous.
+        const extracted = targets.slice(0, 20).map(extract);
+        const [first] = extracted;
+        if (!first) {
+          values[name] = null;
+          fieldIssues.push({ row: rowIndex, field: name, reason: 'missing' });
+        } else if (
+          targets.length > extracted.length ||
+          extracted.some((other) => other.value !== first.value || other.reason !== first.reason)
+        ) {
+          values[name] = null;
+          fieldIssues.push({ row: rowIndex, field: name, reason: 'ambiguous', matches: targets.length });
+        } else {
+          values[name] = first.value;
+          if (first.reason) fieldIssues.push({ row: rowIndex, field: name, reason: first.reason });
         }
       }
       rows.push(values);
@@ -830,16 +823,19 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
     return { found: true, element, activator };
   };
   const readText = (element: any) => {
-    if (element.matches('input,textarea,select') || element.isContentEditable)
+    if (element.matches('input,textarea,select') || element.isContentEditable) {
+      const limit = args.max_text_chars ?? 4000;
+      const value = fieldValue(element) ?? '';
       return {
-        text: '',
-        truncated: false,
-        text_truncated: false,
+        text: value.slice(0, limit),
+        truncated: value.length > limit,
+        text_truncated: value.length > limit,
         rendered: visible(element),
-        text_source: 'rendered',
-        empty_reason: 'VALUE_REDACTED',
+        text_source: 'value',
+        ...(value ? {} : { empty_reason: 'EMPTY_VALUE' }),
         ...formState(element),
       };
+    }
     if (element.tagName === 'TITLE' && element.parentElement?.tagName === 'HEAD') {
       const limit = args.max_text_chars ?? 4000;
       const value = document.title;
@@ -861,7 +857,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
         empty_reason: 'NOT_RENDERED',
       };
     }
-    const text = textData(element, true);
+    const text = textData(element);
     return { ...text, truncated: text.text_truncated, rendered: true, text_source: 'rendered' };
   };
   const actionBlocker = (element: any, activator: any) => {
@@ -1028,6 +1024,7 @@ export async function pageHelper(operation: string, args: Wire = {}): Promise<an
       await new Promise((resolve) => setTimeout(resolve, 150));
       if (!element.isConnected) return { error: 'ELEMENT_STALE' };
       const input_state = {
+        value: valueOf().slice(0, MAX_VALUE_CHARS),
         value_present: Boolean(valueOf()),
         value_matches: valueOf() === (args.expected_value ?? args.text),
         value_changed: valueOf() !== previous,

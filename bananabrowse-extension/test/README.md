@@ -25,21 +25,25 @@ podman run --rm --pull=never --network=none --userns=keep-id --shm-size=512m \
 
 ## Firefox extension qualification
 
-The bundled Firefox is acceptable for release qualification when the actual
-`firefox-app.spec.cjs` extension suite passes using native Firefox RDP, including
-extension installation, `userScripts.execute`, protected origins, task consent,
-and full browser-restart recovery. Page-helper/DOM tests alone do not satisfy
-this gate. Record the image digest, browser version and whether the browser is
-Playwright-patched in the release evidence; do not describe it as an official
-Mozilla build.
+The bundled Firefox can pass the page-helper/DOM suites, but not the full
+`firefox-app.spec.cjs` restart step: its `playwright.cfg` forces
+`browser.startup.page=0` and `browser.sessionstore.resume_from_crash=false`, so
+the restarted browser never restores the session group. Qualify the extension
+suite with a Mozilla Firefox 153+ release whose `SHA256SUMS` signature you have
+verified, mounted read-only:
+
+```sh
+podman run ... -v /path/to/firefox:/opt/firefox:ro \
+  -e BANANABROWSE_FIREFOX_BINARY=/opt/firefox/firefox ... (same command as above)
+```
+
+Page-helper/DOM tests alone do not satisfy this gate. Record the image digest,
+the browser version and how it was verified in the release evidence.
 
 Firefox **153+ remains required** because `userScripts.execute` was introduced
 in 153 (tab groups alone need 139). The suite checks the running browser's
 version and the real native scripting API before performing actions. The old
-1.58.2 image's Firefox 146 cannot meet this gate. A separately verified Mozilla
-Firefox 153+ build can still be mounted read-only and selected with
-`BANANABROWSE_FIREFOX_BINARY`; it is not mandatory when the compatible bundled
-browser passes the complete extension suite.
+1.58.2 image's Firefox 146 cannot meet this gate.
 
 Use only a dedicated test checkout and disposable profiles. Network-none
 containers keep the TLS fixture service and test pages on their own loopback;
@@ -67,7 +71,7 @@ What they cover, against the real service over TLS with a real MCP client:
 - `page-actions.spec.cjs`, `readiness-editing.spec.cjs`: page helper behavior
   in both engines.
 - `query-all.spec.cjs`: structured extraction in both engines, including scoped
-  open shadow roots, redaction, URL handling, Unicode limits, field errors and
+  open shadow roots, form-control values, duplicate/ambiguous fields, URL handling, Unicode limits, field errors and
   preservation of focus, scrolling and snapshot refs. The app-window fixtures
   also exercise `query_all` through the real MCP service and extension.
 

@@ -75,10 +75,14 @@ test('query_all budgets preserve complete rows, field issues and honest counts',
   const enormous = { ...input, rows: [{ title: 'x'.repeat(70000) }], returned_count: 1, field_issues: [] };
   assert.throws(() => compactResult('query_all', enormous), /RESULT_TOO_LARGE/);
   assert.deepEqual(compactResult('query_all', enormous, { return_as: 'artifact' }), enormous);
+  const ambiguous = { ...input, field_issues: [{ row: 0, field: 'price', reason: 'ambiguous', matches: 2 }] };
+  assert.deepEqual(compactResult('query_all', ambiguous, { return_as: 'artifact' }), ambiguous);
   for (const value of [
     null,
     { ...input, returned_count: 9 },
     { ...input, field_issues: [{ row: 10, field: 'price', reason: 'missing' }] },
+    { ...input, field_issues: [{ row: 0, field: 'price', reason: 'ambiguous', matches: 1 }] },
+    { ...input, field_issues: [{ row: 0, field: 'price', reason: 'missing', matches: 2 }] },
     { ...input, rows: [{ title: 1 }], returned_count: 1, field_issues: [] },
   ])
     assert.throws(() => compactResult('query_all', value), /INVALID_RESULT/);

@@ -4,7 +4,7 @@
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Wire = Record<string, any>;
-/** An Error carrying a stable BananaBrowse error code plus value-free details. */
+/** An Error carrying a stable BananaBrowse error code plus whitelisted details. */
 export interface CodedError extends Error {
   code: string;
   [detail: string]: unknown;
@@ -46,7 +46,9 @@ export interface ArgumentError {
 export interface QueryFieldIssue {
   row: number;
   field: string;
-  reason: 'missing' | 'redacted' | 'text_truncated' | 'unsupported_url';
+  // 'redacted' is only produced by extensions before 0.9.0.8.
+  reason: 'missing' | 'ambiguous' | 'redacted' | 'text_truncated' | 'unsupported_url';
+  matches?: number;
 }
 export interface QueryAllResult {
   document: string;
@@ -224,7 +226,7 @@ const STALE_REASONS = ['document_changed', 'ref_from_other_document', 'ref_super
 const DOCUMENT_NONCE = /^[0-9a-f]{8,128}$/;
 const boundedInteger = (value: unknown, maximum: number): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= maximum;
-/** Whitelisted, value-free error details that help an agent recover without leaking page data. */
+/** Whitelisted error details that help an agent recover. */
 export function errorDetails(error: unknown): Wire {
   if (!error || typeof error !== 'object') return {};
   const e = error as Wire,
@@ -244,9 +246,11 @@ export function errorDetails(error: unknown): Wire {
   if (['ELEMENT_AMBIGUOUS', 'INPUT_NOT_APPLIED', 'OUTCOME_UNKNOWN'].includes(e.code)) {
     if (e.input_state && typeof e.input_state === 'object') {
       result.input_state = Object.fromEntries(
-        ['value_present', 'value_matches', 'value_changed', 'valid'].flatMap((key) =>
-          typeof e.input_state[key] === 'boolean' ? [[key, e.input_state[key]]] : [],
-        ),
+        ['value', 'value_present', 'value_matches', 'value_changed', 'valid'].flatMap((key): [string, unknown][] => {
+          const value = e.input_state[key];
+          if (key === 'value') return typeof value === 'string' ? [[key, value.slice(0, 1000)]] : [];
+          return typeof value === 'boolean' ? [[key, value]] : [];
+        }),
       );
     }
     if (Array.isArray(e.candidates)) {
@@ -515,7 +519,7 @@ export const OPERATION_SCHEMAS: Readonly<Record<string, OperationSpec>> = Object
           required: ['selector'],
           additionalProperties: false,
         },
-        description: 'Named, single-valued fields. Missing values are null with field_issues; multiple matches fail.',
+        description: 'Named, single-valued fields. Missing or ambiguous values are null with field_issues.',
       },
       limit: { type: 'integer', minimum: 1, maximum: MAX_ELEMENTS, default: DEFAULT_ELEMENTS },
       ...timeout,

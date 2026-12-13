@@ -352,6 +352,45 @@ test('session approval defaults to completion cleanup and persists the user choi
   }
 });
 
+test('approved start URLs are reported as loading from the first sync so agents can wait for them', async () => {
+  const tabs = [];
+  const f = fixture({ groups: [{ id: 5, windowId: 1, title: 'Flights' }], tabs });
+  f.controller.adapter.lastNormalWindow = async () => 1;
+  f.controller.adapter.capabilities = () => ['navigate', 'wait_for_page'];
+  f.controller.ready = true;
+  f.controller.api.tabs.create = async () => {
+    tabs.push({ id: 1, windowId: 1, groupId: 5, url: 'about:blank', status: 'complete' });
+    return { id: 1 };
+  };
+  f.controller.api.tabs.group = async () => 5;
+  const navigated = [];
+  f.controller.api.tabs.update = async (tabId, { url }) => navigated.push([tabId, url]);
+  f.controller.requests.set(A, {
+    request_id: A,
+    expires_at: Date.now() + 60_000,
+    agent: { id: 'atlas', name: 'Atlas' },
+    purpose: 'Compare fares',
+    title: 'Flights',
+    urls: ['https://example.com/fares'],
+  });
+  await f.controller.approveSession(A);
+  const [session] = f.controller.sessions.values();
+  await f.controller.commitPending(session, 's1');
+  const [first] = f.sent.filter((message) => message.type === 'sync');
+  assert.deepEqual(
+    first.groups[0].tabs.map(({ url, page_state, capabilities }) => ({ url, page_state, capabilities })),
+    [{ url: 'https://example.com/fares', page_state: 'loading', capabilities: ['navigate', 'wait_for_page'] }],
+  );
+  assert.deepEqual(navigated, [[1, 'https://example.com/fares']]);
+  // Firefox may report the initial about:blank load after the start navigation was requested.
+  f.controller.tabEvent(1, 'navigation_pending', 'about:blank');
+  await f.controller.sync(true);
+  assert.deepEqual(
+    f.sent.at(-1).groups[0].tabs.map(({ url, page_state }) => ({ url, page_state })),
+    [{ url: 'https://example.com/fares', page_state: 'loading' }],
+  );
+});
+
 test('MCP-approved session requests open without a second local prompt and preserve cleanup=false', async () => {
   const { controller, sent, saved } = fixture();
   controller.adapter.lastNormalWindow = async () => 1;

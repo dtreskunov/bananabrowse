@@ -26,7 +26,7 @@ for (const [name, engine] of [
   ['chrome', chromium],
   ['firefox', firefox],
 ]) {
-  test(`${name}: exact discovery matches original names and text while outbound field data stays redacted`, async () => {
+  test(`${name}: exact discovery matches original names and text and returns field values`, async () => {
     const { pageHelper } = await loadPageHelper();
     const browser = await launchBrowser(engine);
     try {
@@ -37,7 +37,7 @@ for (const [name, engine] of [
         <input id="phone" type="tel" value="fixture-private-value" aria-invalid="true" aria-describedby="error">
         <p id="error">Rejected fixture-private-value <span contenteditable>editable-secret</span></p>
         <div id="legacy" onclick="this.dataset.clicked='yes'" aria-label="Continue action">
-          <span>Legacy Confirm</span><input value="legacy-input-secret"><span contenteditable>legacy-editable-secret</span>
+          <span>Legacy Confirm</span><input value="legacy-input-secret">
         </div>
         <label for="echo">Account fixture-private-value</label><input id="echo" value="fixture-private-value">
       `);
@@ -45,7 +45,7 @@ for (const [name, engine] of [
       const phone = await run('find_elements', { label: 'Phone' });
       expect(phone.matched_count).toBe(1);
       expect(phone.elements[0]).toMatchObject({ id: 'phone', tag: 'input' });
-      expect(phone.elements[0].name).toContain('[redacted]');
+      expect(phone.elements[0]).toMatchObject({ name: 'Phone', value: 'fixture-private-value', value_present: true });
       const legacy = await run('find_elements', { text: 'Legacy Confirm' });
       expect(legacy.matched_count).toBe(1);
       expect(legacy.elements[0].id).toBe('legacy');
@@ -54,19 +54,12 @@ for (const [name, engine] of [
       const echo = await run('find_elements', { label: 'Account fixture-private-value' });
       expect(echo.matched_count).toBe(1);
       expect(echo.elements[0].id).toBe('echo');
-      expect((await run('find_elements', { text: 'editable-secret' })).matched_count).toBe(0);
-      expect((await run('find_elements', { text: 'legacy-input-secret' })).matched_count).toBe(0);
-      const inspected = await run('inspect_form');
+      expect((await run('find_elements', { text: 'editable-secret' })).matched_count).toBe(1);
       const snapshot = await run('get_page_snapshot');
-      const output = JSON.stringify({ phone, legacy, named, echo, inspected, snapshot });
-      for (const secret of [
-        'fixture-private-value',
-        'nested-input-secret',
-        'editable-secret',
-        'legacy-input-secret',
-        'legacy-editable-secret',
-      ])
-        expect(output).not.toContain(secret);
+      expect(snapshot.text).toContain('Rejected fixture-private-value editable-secret');
+      expect(snapshot.elements.map((element) => element.value)).toEqual(
+        expect.arrayContaining(['on', 'nested-input-secret', 'fixture-private-value', 'legacy-input-secret']),
+      );
       const currentLegacy = await run('find_elements', { text: 'Legacy Confirm' });
       await run('click', { ref: currentLegacy.elements[0].ref, document: currentLegacy.document });
       await expect(page.locator('#legacy')).toHaveAttribute('data-clicked', 'yes');
@@ -75,7 +68,7 @@ for (const [name, engine] of [
     }
   });
 
-  test(`${name}: form inspection distinguishes application errors, redacts linked content and exposes constraints and options`, async () => {
+  test(`${name}: form inspection distinguishes application errors and exposes values, constraints and options`, async () => {
     const { pageHelper } = await loadPageHelper();
     const browser = await launchBrowser(engine);
     try {
@@ -103,13 +96,18 @@ for (const [name, engine] of [
         aria_invalid: 'true',
         application_validation: 'invalid',
       });
-      expect(phone.validation_messages.join(' ')).toContain('is not accepted');
+      expect(phone.validation_messages.join(' ')).toContain('Phone 5551234567 is not accepted');
+      expect(phone.value).toBe('5551234567');
       expect(result.application_acceptance).toBe('unknown');
       const country = result.elements.find((field) => field.tag === 'select');
-      expect(country.options[1]).toEqual({ index: 1, label: 'Canada', disabled: false });
+      expect(country.options[1]).toEqual({
+        index: 1,
+        label: 'Canada',
+        value: 'private-option-token',
+        selected: false,
+        disabled: false,
+      });
       expect(country.recommended_tool).toBe('select_option');
-      for (const secret of ['5551234567', 'label-secret', 'helper-secret', 'editable-secret', 'private-option-token'])
-        expect(JSON.stringify(result)).not.toContain(secret);
       expect(await page.evaluate(() => ({ focus: document.activeElement.tagName, x: scrollX, y: scrollY }))).toEqual(
         before,
       );
@@ -336,7 +334,7 @@ for (const [name, engine] of [
       const hidden = await run('inspect_element', { selector: '#search' });
       expect(hidden.reason).toBe('ZERO_SIZE');
       expect(hidden.viewport.width).toBe(610);
-      expect(JSON.stringify(hidden)).not.toContain('private');
+      expect(hidden).toMatchObject({ value: 'private', value_present: true });
       expect(await page.evaluate(() => ({ focus: document.activeElement.tagName, x: scrollX, y: scrollY }))).toEqual(
         before,
       );
@@ -429,7 +427,7 @@ for (const [name, engine] of [
     }
   });
 
-  test(`${name}: form verification reports safe state, known formatting and rejection without values`, async () => {
+  test(`${name}: form verification reports values, known formatting and rejection`, async () => {
     const { pageHelper } = await loadPageHelper();
     const browser = await launchBrowser(engine);
     try {
@@ -446,7 +444,7 @@ for (const [name, engine] of [
       const mismatch = await run('type_text', { selector: '#amount', text: '12' });
       expect(mismatch).toMatchObject({
         error: 'INPUT_NOT_APPLIED',
-        input_state: { value_present: true, value_changed: true, value_matches: false, valid: true },
+        input_state: { value: '12.00', value_present: true, value_changed: true, value_matches: false, valid: true },
       });
       const formatted = await run('type_text', { selector: '#amount', text: '14', expected_value: '14.00' });
       expect(formatted).toMatchObject({
@@ -456,7 +454,7 @@ for (const [name, engine] of [
       });
       await run('type_text', { selector: '#secret', text: 'fixture-payment-secret' });
       const read = await run('get_text', { selector: '#secret' });
-      expect(read).toMatchObject({ text: '', empty_reason: 'VALUE_REDACTED', value_present: true });
+      expect(read).toMatchObject({ text: 'fixture-payment-secret', text_source: 'value', value_present: true });
       const metadata = await run('query_all', {
         selector: '#secret',
         fields: {
@@ -465,9 +463,7 @@ for (const [name, engine] of [
           value: { selector: ':scope' },
         },
       });
-      expect(metadata.rows).toEqual([{ id: 'secret', type: 'password', value: null }]);
-      for (const result of [mismatch, formatted, read, metadata, await run('get_page_snapshot')])
-        expect(JSON.stringify(result)).not.toContain('fixture-payment-secret');
+      expect(metadata.rows).toEqual([{ id: 'secret', type: 'password', value: 'fixture-payment-secret' }]);
     } finally {
       await browser.close();
     }

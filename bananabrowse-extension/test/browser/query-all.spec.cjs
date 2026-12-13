@@ -20,11 +20,13 @@ for (const [name, engine] of [
       await page.setContent(`
         <base href="https://example.test/catalog/">
         <button id="focused">Focus stays here</button>
-        <article class="row"><a href="../item/1">😀Alpha</a><span class="price">$12</span><div class="shadow"></div>
+        <article class="row"><a href="../item/1">😀Alpha</a><span class="price">$10.23</span><div class="shadow"></div>
           <input value="input-secret"><textarea>textarea-secret</textarea><div contenteditable>editable-secret</div>
           <span hidden>hidden-secret</span></article>
         <article class="row"><a href="javascript:void(0)">😀Beta</a><div class="shadow"></div></article>
         <article class="row" hidden><a href="/hidden">hidden row secret</a></article>
+        <input type="range" min="0" max="3" value="0"><input type="hidden" value="1"><input value="2">
+        <a class="dup" href="/same">Image</a><a class="dup" href="/same">Title</a>
         <div id="closed"></div><iframe srcdoc="<article class=row>iframe-secret</article>"></iframe>
         <div data-bananabrowse-sharing><article class="row">extension-secret</article></div>
         <div style="height:3000px"></div>
@@ -70,22 +72,15 @@ for (const [name, engine] of [
       expect(result.rows[0]).toMatchObject({
         title: '😀Alpha',
         href: 'https://example.test/item/1',
-        price: '$12',
+        price: '$10.23',
         shadow: '$99',
-        password: null,
+        password: 'input-secret',
       });
+      expect(result.rows[0].text).toContain('editable-secret');
       expect(result.rows[1]).toMatchObject({ title: '😀Beta', href: null, price: null, shadow: '$99', password: null });
-      expect(result.field_issues).toContainEqual({ row: 0, field: 'password', reason: 'redacted' });
+      expect(result.field_issues).toContainEqual({ row: 1, field: 'password', reason: 'missing' });
       expect(result.field_issues).toContainEqual({ row: 1, field: 'href', reason: 'unsupported_url' });
-      for (const secret of [
-        'input-secret',
-        'textarea-secret',
-        'editable-secret',
-        'hidden-secret',
-        'iframe-secret',
-        'closed-secret',
-        'extension-secret',
-      ])
+      for (const secret of ['hidden-secret', 'iframe-secret', 'closed-secret', 'extension-secret'])
         expect(JSON.stringify(result)).not.toContain(secret);
       expect(await state()).toEqual(before);
       const unicode = await run('query_all', {
@@ -112,11 +107,19 @@ for (const [name, engine] of [
         query_field: 'bad',
         row_index: 0,
       });
-      expect(await run('query_all', { selector: 'body', fields: { bad: { selector: 'article.row a' } } })).toEqual({
-        error: 'ELEMENT_AMBIGUOUS',
-        query_field: 'bad',
-        row_index: 0,
+      const multiple = await run('query_all', {
+        selector: 'body',
+        fields: {
+          title: { selector: 'article.row a' },
+          link: { selector: '.dup', attribute: 'href' },
+          text: { selector: '.dup' },
+        },
       });
+      expect(multiple.rows).toEqual([{ title: null, link: 'https://example.test/same', text: null }]);
+      expect(multiple.field_issues).toEqual([
+        { row: 0, field: 'title', reason: 'ambiguous', matches: 2 },
+        { row: 0, field: 'text', reason: 'ambiguous', matches: 2 },
+      ]);
     } finally {
       await browser?.close();
       if (previous === undefined) delete process.env.TMPDIR;

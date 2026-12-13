@@ -8,7 +8,7 @@ test('snapshot budgets retain ranked form controls before repetitive page text',
     'get_page_snapshot',
     {
       text: 'Repeated navigation '.repeat(200),
-      elements: [{ ref: 'e1', role: 'textbox', name: 'Phone', value_redacted: true }],
+      elements: [{ ref: 'e1', role: 'textbox', name: 'Phone', value: '5551234567' }],
     },
     { max_output_bytes: 1024 },
   );
@@ -89,7 +89,7 @@ test('fill_form validates the entire batch, fills sequentially, observes once an
       return {
         error: {
           code: 'OUTCOME_UNKNOWN',
-          input_state: { value_present: true, value_matches: false, value: 'must-not-leak' },
+          input_state: { value_present: true, value_matches: false, value: 'observed-value' },
         },
       };
     if (command.operation === 'get_page_snapshot') return { text: 'Ready', elements: [], document: 'fixture-document' };
@@ -132,9 +132,11 @@ test('fill_form validates the entire batch, fills sequentially, observes once an
     (error) => {
       assert.equal(error.code, 'OUTCOME_UNKNOWN');
       assert.deepEqual(error.details.fill_progress, { completed_count: 1, field_index: 1, phase: 'fill' });
-      assert.deepEqual(error.details.input_state, { value_present: true, value_matches: false });
-      assert(!JSON.stringify(error.details).includes('private-value'));
-      assert(!JSON.stringify(error.details).includes('must-not-leak'));
+      assert.deepEqual(error.details.input_state, {
+        value_present: true,
+        value_matches: false,
+        value: 'observed-value',
+      });
       return true;
     },
   );

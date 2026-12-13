@@ -37,6 +37,37 @@ local because there is no authorized originating MCP call for them.
   clients reinitialize. A newer service never silently falls back to local
   prompts when the client or extension lacks support.
 
+## Page data is no longer redacted
+
+**Intentional trust-model change:** with extension 0.9.0.8 and service
+1.0.0-beta.8, page reads return field values. Redaction could not protect data
+from an agent allowed to run `evaluate_script` in the same tab, and its
+substring matching corrupted unrelated text (for example every `0`–`3` on a page
+whose price slider held those values). Granting a tab grants its data, including
+filled passwords.
+
+- Snapshots, `find_elements`, `inspect_element` and `inspect_form` include
+  `value` (first 1000 characters, `value_truncated` when longer),
+  `value_present` and `checked` for checkboxes/radios; `value_redacted` is gone.
+  Select options include `value` and `selected`.
+- `get_text` on a form control returns its value with `text_source:"value"`
+  (`empty_reason:"EMPTY_VALUE"` when blank) instead of `VALUE_REDACTED`.
+- `type_text` receipts and `INPUT_NOT_APPLIED` include the resulting `value`.
+- `query_all` reads form-control values. A field matching several elements
+  with identical data returns that value; differing matches yield `null` with a
+  `field_issues` entry `{reason:"ambiguous", matches}` instead of failing the
+  whole extraction with `ELEMENT_AMBIGUOUS`.
+- Approval-window summaries still omit typed text, and service diagnostics
+  still scrub BananaBrowse credentials; neither hides page data from agents.
+- New sessions report their approved start URL as loading from the first
+  inventory sync, so an immediate `wait_for_page` waits for it instead of
+  intermittently failing with `DOCUMENT_NOT_CONTROLLABLE` while the new tab
+  is still `about:blank`.
+- **Upgrade:** install the service first, then the extension. The new service
+  accepts `redacted` field issues from 0.9.0.7 extensions, which keep redacting
+  until replaced. Wire v6, schema 6, pairings and sessions are unchanged.
+- **Rollback:** restore both prior builds; nothing persistent changed.
+
 ## Service
 
 1. Stop the v5 service and keep its database file as a private backup (v6 refuses

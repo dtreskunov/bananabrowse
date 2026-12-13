@@ -1,6 +1,6 @@
 # BananaBrowse architecture
 
-Status: implemented in BananaBrowse 1.0.0-beta.7 (wire v6, DB schema 6),
+Status: implemented in BananaBrowse 1.0.0-beta.8 (wire v6, DB schema 6),
 2026-11-18; the design dates from DomAgent 6.0, 2026-10-14. Clean break from v5: no DB migration, browsers
 re-register and agents re-pair.
 
@@ -255,17 +255,18 @@ notifications have no buttons, so all decisions happen in the window.
 
 Discovery returns document-bound refs for legacy controls as well as native
 ones. Inspection and ambiguous actions expose up to five explicit candidates;
-only snapshots replace existing refs. Input state and verification are
-value-free; known formatting uses an explicit expected value rather than a
+only snapshots replace existing refs. Reads and verification include current
+field values (page data is not redacted); known formatting uses an explicit expected value rather than a
 normalization guess. New capabilities require numeric extension 0.9.0.5. See
 [the form-tool contract](../bananabrowse-mcp/README.md#discovery-and-form-tools).
 
 `query_all` is a capability-advertised structured read, not script evaluation.
 It selects rendered rows and single-valued text/allowlisted-attribute fields,
-including open shadow roots within each row. It preserves redaction and
-snapshot refs, never focuses/scrolls, and does not traverse iframes or closed
-shadow roots. Missing fields are null with row/field issues; ambiguous fields
-fail. Limits are 20 fields, 100 rows and the existing text/output budgets.
+including open shadow roots within each row; text fields on form controls
+read their value. It preserves snapshot refs, never focuses/scrolls, and does
+not traverse iframes or closed shadow roots. Missing fields, and fields whose
+several matches disagree, are null with row/field issues; matches with
+identical data resolve to that value. Limits are 20 fields, 100 rows and the existing text/output budgets.
 Inline compaction retains complete rows and explicit counts/truncation; artifact
 delivery stores the JSON extraction result without inline trimming. See the
 [full extraction contract](../bananabrowse-mcp/README.md#structured-extraction).

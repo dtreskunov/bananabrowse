@@ -67,7 +67,9 @@ export function queryResult(value: unknown): QueryAllResult {
         issue.row < 0 ||
         issue.row >= input.rows.length ||
         !Object.hasOwn(input.rows[issue.row]!, issue.field) ||
-        !['missing', 'redacted', 'text_truncated', 'unsupported_url'].includes(issue.reason),
+        !['missing', 'ambiguous', 'redacted', 'text_truncated', 'unsupported_url'].includes(issue.reason) ||
+        (issue.matches !== undefined &&
+          (issue.reason !== 'ambiguous' || !Number.isSafeInteger(issue.matches) || issue.matches < 2)),
     ) ||
     input.truncated !== (input.rows_truncated || input.field_issues.some((issue) => issue.reason === 'text_truncated'))
   )

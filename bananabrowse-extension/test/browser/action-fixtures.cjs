@@ -95,27 +95,23 @@ async function exerciseActions(call) {
   assert.equal(limited.matched_count, 2);
   assert.equal(limited.returned_count, 1);
   assert.equal(limited.rows_truncated, true);
-  const redacted = await result('query_all', {
+  const controls = await result('query_all', {
     selector: 'body',
     fields: { password: { selector: '#private' }, editable: { selector: '[contenteditable]' } },
   });
-  assert.deepEqual(redacted.rows, [{ password: null, editable: null }]);
-  assert(redacted.field_issues.every((issue) => issue.reason === 'redacted'));
+  assert.deepEqual(controls.rows, [{ password: 'fixture-password-secret', editable: 'fixture-editable-secret' }]);
+  assert.deepEqual(controls.field_issues, []);
   await error('query_all', { ...queryArgs, selector: '#absent-row' }, 'ELEMENT_NOT_FOUND');
   await error('query_all', { ...queryArgs, selector: 'article[' }, 'INVALID_SELECTOR');
-  const ambiguous = await call('query_all', {
+  const ambiguous = await result('query_all', {
     selector: '#query-fixture',
     fields: { title: { selector: '.query-title' } },
   });
-  assert.equal(ambiguous.isError, true);
-  const ambiguousDetails = JSON.parse(ambiguous.content[0].text);
-  assert.equal(ambiguousDetails.error, 'ELEMENT_AMBIGUOUS');
-  assert.equal(ambiguousDetails.query_field, 'title');
-  assert.equal(ambiguousDetails.row_index, 0);
+  assert.deepEqual(ambiguous.rows, [{ title: null }]);
+  assert.deepEqual(ambiguous.field_issues, [{ row: 0, field: 'title', reason: 'ambiguous', matches: 2 }]);
   const inspected = await result('inspect_element', { selector: '#readonly' });
   assert.equal(inspected.reason, 'READONLY');
-  assert.equal(inspected.value_redacted, true);
-  assert.equal(JSON.stringify(inspected).includes('fixture-readonly-secret'), false);
+  assert.equal(inspected.value, 'fixture-readonly-secret');
   assert.equal((await result('inspect_element', { selector: '#offscreen' })).reason, 'OFF_SCREEN');
   assert.equal((await result('inspect_element', { selector: '#absent-control' })).state, 'missing');
   assert.equal((await result('inspect_element', { selector: '.duplicate' })).state, 'ambiguous');
@@ -131,22 +127,19 @@ async function exerciseActions(call) {
     (await result('evaluate_script', { script: 'document.querySelector("#styled-check").checked' })).value,
     false,
   );
-  for (const secret of [
-    'fixture-password-secret',
-    'fixture-textarea-secret',
-    'fixture-editable-secret',
-    'fixture-readonly-secret',
-    'fixture-phone-secret',
-    'fixture-hidden-secret',
-    'Stop sharing',
-    'Unshared iframe control',
-  ]) {
-    assert.equal(JSON.stringify(snapshot).includes(secret), false, secret);
+  for (const excluded of ['fixture-hidden-secret', 'Stop sharing', 'Unshared iframe control']) {
+    assert.equal(JSON.stringify(snapshot).includes(excluded), false, excluded);
+  }
+  for (const value of ['fixture-password-secret', 'fixture-textarea-secret', 'fixture-readonly-secret']) {
+    assert(
+      snapshot.elements.some((element) => element.value === value),
+      value,
+    );
   }
   const edit = snapshot.elements.find((element) => element.name === 'Account nickname');
   assert.equal(edit.role, 'textbox');
   assert.equal(edit.editable, true);
-  assert.equal(edit.value_redacted, true);
+  assert.equal(typeof edit.value, 'string');
   assert.equal(snapshot.elements.find((element) => element.name === 'Disabled action').disabled, true);
   const title = await result('get_text', { selector: 'head > title' });
   assert.equal(title.text, snapshot.title);
@@ -187,7 +180,7 @@ async function exerciseActions(call) {
   assert.equal(phone.aria_invalid, 'true');
   assert.equal(phone.application_validation, 'invalid');
   assert(phone.validation_messages.some((message) => message.includes('is not accepted')));
-  assert.equal(JSON.stringify(form).includes('fixture-phone-secret'), false);
+  assert.equal(phone.value, 'fixture-phone-secret');
   const colour = field('Colour');
   const blue = colour.options.find((option) => option.label === 'Blue');
   assert.equal(blue.index, 1);
@@ -233,8 +226,9 @@ async function exerciseActions(call) {
     { nickname: 'Batch nickname', selected: blue.index, checked: true, radio: true, url: snapshot.url },
   );
   const fieldState = await result('get_text', { selector: '#edit' });
-  assert.equal(fieldState.empty_reason, 'VALUE_REDACTED');
-  assert.equal(fieldState.value_present, true);
+  assert.equal(fieldState.text, 'Batch nickname');
+  assert.equal(fieldState.text_source, 'value');
+  assert.equal(fieldState.value, 'Batch nickname');
   await result('type_text', { ...target, text: 'Updated nickname' });
   assert.equal(
     (await result('evaluate_script', { script: 'document.querySelector("#edit").value' })).value,

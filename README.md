@@ -17,7 +17,7 @@ browser profile.
 
 ## Version
 
-**1.0.0-beta.7** (service and extension), browser wire **v6**, DB schema **6**.
+**1.0.0-beta.8** (service and extension), browser wire **v6**, DB schema **6**.
 BananaBrowse restarts versioning at 1.0.0; the last DomAgent release was
 6.1.0-beta.6. It accepts no DomAgent extension: install BananaBrowse,
 re-register browsers and re-pair agents. See [the upgrade notes](docs/V6-UPGRADE.md)

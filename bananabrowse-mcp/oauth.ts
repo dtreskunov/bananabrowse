@@ -31,6 +31,7 @@ interface Pending {
 }
 interface Code {
   agent_id: string;
+  browser_id: string;
   redirect_uri: string;
   challenge: string;
   expires_at: number;
@@ -337,12 +338,12 @@ export class OAuth {
     );
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>${escape(client.name)} wants to use BananaBrowse</title><style nonce="${nonce}">body{font:18px system-ui;max-width:36em;margin:4em auto;padding:1em}input,button{font:inherit;margin:.5em 0;padding:.5em}code{overflow-wrap:anywhere}</style>
-<h1>${escape(client.name)} wants to use BananaBrowse</h1>
-<p><strong>${escape(new URL(client.id).host)}</strong> publishes this app's identity. Its name is self-reported by that site.</p>
-<p>The authorization result will return to <code>${escape(redirect)}</code>. Continue only if you started connecting this app.</p>
-<ol><li>Open your BananaBrowse extension window and click <strong>Pair an agent</strong>.</li>
-<li>Enter the pairing code below and click Connect.</li><li>Return to the extension and <strong>Approve</strong> this app's request. You still approve each browser session separately.</li></ol>
+<title>“${escape(client.name)}” wants to use BananaBrowse</title><style nonce="${nonce}">body{font:18px system-ui;max-width:36em;margin:4em auto;padding:1em}input,button{font:inherit;margin:.5em 0;padding:.5em}code{overflow-wrap:anywhere}</style>
+<h1>“${escape(client.name)}” wants to use BananaBrowse</h1>
+<p>This app is published at <strong>${escape(new URL(client.id).host)}</strong>. The app chose its name, and BananaBrowse can't verify it: anyone who can use ${escape(new URL(client.id).host)} may request access under any name.</p>
+<p>Access will be sent to <code>${escape(redirect)}</code>. Continue only if you just started connecting this app in this browser, and never share your pairing code with anyone.</p>
+<ol><li>Open your BananaBrowse extension window in this browser and click <strong>Pair an agent</strong>.</li>
+<li>Enter the pairing code below and click Connect.</li><li>Return to the extension and <strong>Approve</strong> this app's request. Approval works only in the browser where this page is open. You still approve each browser session separately.</li></ol>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="request_id" value="${id}">
 <input type="hidden" name="csrf" value="${csrf}"><label>Pairing code <input name="code" autocomplete="off" maxlength="32" required autofocus></label>
 <p><button name="decision" value="approve">Connect</button> <button name="decision" value="deny" formnovalidate>Cancel</button></p></form></html>`);
@@ -380,17 +381,19 @@ export class OAuth {
     const closed = () => abort.abort(new Fault('COMMAND_CANCELLED'));
     res.once('close', closed);
     try {
-      const agent = await this.hub.authorizeOAuth(
+      const { agent, browser_id } = await this.hub.authorizeOAuth(
         pending.client.id,
         params.get('code'),
-        pending.redirect,
+        { redirect_uri: pending.redirect, cookie: `__Host-bb-oauth-${id}`, secret: pending.csrf },
         abort.signal,
       );
       check(!abort.signal.aborted, 'access_denied', 'Authorization cancelled.');
       const code = token();
       this.store.db
-        .prepare(`INSERT INTO oauth_codes(hash,agent_id,redirect_uri,challenge,expires_at) VALUES(?,?,?,?,?)`)
-        .run(hash(code), agent.id, pending.redirect, pending.challenge, this.now() + CODE_MS);
+        .prepare(
+          `INSERT INTO oauth_codes(hash,agent_id,browser_id,redirect_uri,challenge,expires_at) VALUES(?,?,?,?,?,?)`,
+        )
+        .run(hash(code), agent.id, browser_id, pending.redirect, pending.challenge, this.now() + CODE_MS);
       audit('oauth_authorized', { agent_id: agent.id });
       this.redirect(res, pending, { code });
     } catch (error) {
@@ -490,7 +493,7 @@ export class OAuth {
         this.store.db.prepare('DELETE FROM oauth_grants WHERE id=?').run(row.grant_id);
         throw new OAuthFault('invalid_grant', 'Authorization code has already been used.');
       }
-      check(this.store.browsersForAgent(row.agent_id).length, 'invalid_grant', 'Authorization was revoked.');
+      this.hub.pairAgent(row.agent_id, row.browser_id);
       const grantId = token(),
         expires = this.now() + GRANT_MS;
       const result = this.store.transaction(() => {

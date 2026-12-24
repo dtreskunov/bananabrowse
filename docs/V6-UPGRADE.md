@@ -6,6 +6,25 @@ Browsers register again and agents pair again.
 These notes cover DomAgent 6.x and the move to BananaBrowse 1.0. The DomAgent
 sections use today's BananaBrowse names for settings and files.
 
+## Same-browser OAuth approval
+
+**Intentional breaking change:** OAuth approval now proves it comes from the
+browser that opened the authorization page, which defeats relayed pairing codes.
+The extension gains the `cookies` permission and returns the page's HttpOnly
+consent cookie with its approval; the server rejects approvals without it. The
+approving browser is paired only when the client redeems the authorization
+code. Approval cards and the authorization page now say the app's name is
+unverified.
+
+- **Upgrade:** install the matching service and extension together. Older
+  extensions cannot complete OAuth authorization (it fails as declined); existing
+  pairings and tokens are unaffected. Authorization codes issued before the
+  upgrade are discarded (they last two minutes); clients authorize again.
+- **Verify:** authorize a client in the browser that runs the extension and
+  approve it; a pairing code entered on another device shows a blocked card that
+  can only be declined.
+- **Rollback:** restore the prior service and extension builds together.
+
 ## OAuth-only agent authentication
 
 **Intentional breaking change:** API keys are removed. Agents authenticate only

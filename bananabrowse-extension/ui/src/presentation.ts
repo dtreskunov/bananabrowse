@@ -83,7 +83,7 @@ export interface Snapshot {
     code: string;
     state: string;
     expires_at: number | null;
-    proposal: { request_id: string; agent: Agent; redirect_uri?: string } | null;
+    proposal: { request_id: string; agent: Agent; redirect_uri?: string; same_browser?: boolean } | null;
   } | null;
   handoffs: HandoffView[];
   closures: ClosureView[];

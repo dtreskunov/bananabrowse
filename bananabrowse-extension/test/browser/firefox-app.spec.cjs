@@ -107,7 +107,17 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
     );
     await app('c.startPairing() || true');
     await poll('c.pairing?.state').toBe('waiting');
-    const connecting = service.authorize(await app('c.pairing.code'));
+    // Native RDP is serialized: wait for the cookie before polling the window again.
+    let cookieInstalled;
+    const installed = new Promise((resolve) => (cookieInstalled = resolve));
+    const connecting = service.authorize(await app('c.pairing.code'), async (cookie) => {
+      await app(
+        `browser.cookies.set(${JSON.stringify({ ...cookie, secure: true, httpOnly: true, sameSite: 'strict', path: '/' })}).then(() => true)`,
+      );
+      cookieInstalled();
+    });
+    await installed;
+    await poll('c.pairing?.proposal?.same_browser').toBe(true);
     await poll('c.pairing?.proposal?.redirect_uri').toBe('https://atlas.example/callback');
     await app('c.decidePairing(true) || true');
     const agent = await connecting;

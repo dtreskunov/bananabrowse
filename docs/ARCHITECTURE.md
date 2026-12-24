@@ -34,7 +34,10 @@ HTTPS URL of its client ID metadata document (CIMD); the server fetches it from
 public addresses only and accepts only the redirect URIs it lists. The
 authorization page requires an extension pairing code and local approval before
 issuing a code. The approval shows the metadata host as the client's website,
-its self-reported name and where access will be returned. Discovery, endpoints
+its unverified, client-chosen name and where access will be returned. It must
+come from the browser that opened the authorization page: the extension proves
+this with the page's HttpOnly consent cookie, so a relayed pairing code cannot
+be approved. The browser is paired when the code is redeemed, not at approval. Discovery, endpoints
 and token lifetimes are documented in the
 [service guide](../bananabrowse-mcp/README.md#oauth-with-client-id-metadata-documents).
 
@@ -74,8 +77,9 @@ One server per extension install. Changing the server domain wipes the identity
    8-character code (`K7MP-4QTX`, 40 bits, 5-minute expiry, single use).
 2. The user enters the code on the OAuth authorization page (first browser) or
    gives it to an authorized agent, which calls `pair_browser({code})`.
-3. The window shows the agent's metadata host with its self-reported name (and,
-   during authorization, where access will be sent):
+3. The window shows the agent's metadata host with its unverified, client-chosen
+   name (and, during authorization, where access will be sent; Approve is
+   offered only in the browser that opened the authorization page):
    "Atlas (atlas.example) wants to use Bob's Firefox on Mac". **Approve** /
    **Decline**.
 4. The pairing persists until revoked in the window (Settings → Paired agents)

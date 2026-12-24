@@ -80,7 +80,13 @@ async function extensionFor(fixture, name = 'First browser') {
   await extension.sync();
   return extension;
 }
-async function authorize(fixture, client, extension, { approved = true, code = 'K7MP-4QTX' } = {}) {
+// `sameBrowser: false` approves without the consent cookie, like an extension in another browser.
+async function authorize(
+  fixture,
+  client,
+  extension,
+  { approved = true, sameBrowser = true, code = 'K7MP-4QTX', beforeDecision } = {},
+) {
   const page = await authorizationPage(fixture, client);
   await extension.pairingCode(code);
   const pending = postForm(
@@ -92,7 +98,15 @@ async function authorize(fixture, client, extension, { approved = true, code = '
   const proposal = await extension.next('pairing.proposal');
   assert.equal(proposal.agent.url, new URL(client.client_id).origin);
   assert.equal(proposal.redirect_uri, REDIRECT);
-  extension.send({ type: 'pairing.decision', request_id: proposal.request_id, approved });
+  const [cookieName, cookieValue] = page.cookie.split('=');
+  assert.equal(proposal.consent_cookie, cookieName);
+  beforeDecision?.();
+  extension.send({
+    type: 'pairing.decision',
+    request_id: proposal.request_id,
+    approved,
+    ...(sameBrowser ? { consent: cookieValue } : {}),
+  });
   const response = await pending;
   assert.equal(response.status, 303);
   const redirect = new URL(response.headers.get('location'));
@@ -216,9 +230,10 @@ test('consent names the verified metadata host, the self-reported name and the r
   t.after(() => fixture.close());
   const client = publish(fixture, { client_name: 'BananaClaw' });
   const page = await authorizationPage(fixture, client);
-  assert.match(page.html, /<h1>BananaClaw wants to use BananaBrowse<\/h1>/);
-  assert.match(page.html, /<strong>client.test<\/strong> publishes this app's identity/);
-  assert.match(page.html, /return to <code>https:\/\/client.test\/callback<\/code>/);
+  assert.match(page.html, /<h1>“BananaClaw” wants to use BananaBrowse<\/h1>/);
+  assert.match(page.html, /published at <strong>client.test<\/strong>/);
+  assert.match(page.html, /BananaBrowse can't verify it/);
+  assert.match(page.html, /sent to <code>https:\/\/client.test\/callback<\/code>/);
   publish(fixture, { client_name: 'Renamed client' });
   await authorizationPage(fixture, client);
   assert.equal(
@@ -226,7 +241,7 @@ test('consent names the verified metadata host, the self-reported name and the r
     'Renamed client',
   );
   publish(fixture, { client_name: undefined });
-  assert.match((await authorizationPage(fixture, client)).html, /<h1>client.test wants to use BananaBrowse<\/h1>/);
+  assert.match((await authorizationPage(fixture, client)).html, /<h1>“client.test” wants to use BananaBrowse<\/h1>/);
 });
 
 test('token and revocation endpoints accept only known public clients', async (t) => {
@@ -289,6 +304,63 @@ test('authorization requires a listed redirect, PKCE, resource, CSRF and explici
   assert.equal(declined.redirect.searchParams.get('error'), 'access_denied');
   assert.equal(fixture.store.listPairings().length, 0);
   assert.equal(fixture.store.db.prepare('SELECT count(*) AS n FROM oauth_agents').get().n, 0);
+});
+
+test('approval needs the authorization page cookie and pairs only when the code is redeemed', async (t) => {
+  const fixture = await start();
+  t.after(() => fixture.close());
+  const client = publish(fixture);
+  const extension = await extensionFor(fixture);
+  t.after(() => extension.close());
+  // A relayed pairing code: the approving extension's browser never opened the authorization page.
+  const relayed = await authorize(fixture, client, extension, { sameBrowser: false });
+  assert.equal(relayed.redirect.searchParams.get('error'), 'access_denied');
+  assert.equal(fixture.store.db.prepare('SELECT count(*) AS n FROM oauth_agents').get().n, 0);
+
+  // The periodic store sweep must keep a new identity while its approval is pending.
+  const authorization = await authorize(fixture, client, extension, {
+    code: 'Q2WN-8RTX',
+    beforeDecision() {
+      fixture.hub.lastStoreSweep = 0;
+      fixture.hub.sweep();
+    },
+  });
+  assert(authorization.code, 'approval survived a store sweep');
+  assert.equal(fixture.store.listPairings().length, 0, 'approval alone does not pair');
+  assert.equal((await exchange(fixture, client, authorization)).status, 200);
+  assert.deepEqual(
+    fixture.store.listPairings().map((row) => [row.agent_id, row.browser_id]),
+    [[authorization.proposal.agent.id, extension.browser_id]],
+  );
+});
+
+test('an OAuth proposal belongs to one authorization page', async (t) => {
+  const fixture = await start();
+  t.after(() => fixture.close());
+  const client = publish(fixture);
+  const extension = await extensionFor(fixture);
+  t.after(() => extension.close());
+  // Reauthorizing through an already-paired browser resolves both pages to the same identity.
+  await tokensFor(fixture, client, extension);
+  const code = 'Q2WN-8RTX';
+  await extension.pairingCode(code);
+  const [first, second] = [await authorizationPage(fixture, client), await authorizationPage(fixture, client)];
+  const pending = postForm(
+    fixture,
+    '/oauth/authorize',
+    { ...first.values, code },
+    { Cookie: first.cookie, Origin: ORIGIN },
+  );
+  await extension.next('pairing.proposal');
+  const joined = await postForm(
+    fixture,
+    '/oauth/authorize',
+    { ...second.values, code },
+    { Cookie: second.cookie, Origin: ORIGIN },
+  );
+  assert.equal(new URL(joined.headers.get('location')).searchParams.get('error'), 'access_denied');
+  extension.send({ type: 'pairing.cancel' });
+  await pending;
 });
 
 test('one OAuth identity drives two browser registrations; unpairing one preserves the other', async (t) => {
@@ -416,6 +488,10 @@ test('consent expires at five minutes, codes at two minutes, and grants at thirt
   const authorization = await authorize(fixture, client, extension);
   now += 120_000;
   assert.equal((await exchange(fixture, client, authorization)).status, 400);
+  // The unredeemed code never paired the browser, and its identity is pruned.
+  assert.equal(fixture.store.listPairings().length, 0);
+  fixture.store.pruneOAuthAgents();
+  assert.equal(fixture.store.db.prepare('SELECT count(*) AS n FROM oauth_agents').get().n, 0);
   // Keep the fake browser live when advancing the OAuth clock.
   fixture.hub.connections.get(extension.browser_id).lastSeen = now;
   const tokens = await tokensFor(fixture, client, extension);
@@ -622,7 +698,12 @@ test('SDK performs discovery, CIMD, PKCE authorization, token exchange and MCP i
     { Origin: ORIGIN, Cookie: response.headers.get('set-cookie').split(';')[0] },
   );
   const proposal = await extension.next('pairing.proposal');
-  extension.send({ type: 'pairing.decision', request_id: proposal.request_id, approved: true });
+  extension.send({
+    type: 'pairing.decision',
+    request_id: proposal.request_id,
+    approved: true,
+    consent: response.headers.get('set-cookie').split(';')[0].split('=')[1],
+  });
   const callback = new URL((await pending).headers.get('location'));
   await transport.finishAuth(callback.searchParams.get('code'));
   assert(tokens.access_token);

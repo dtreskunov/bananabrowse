@@ -105,14 +105,14 @@ function fixture({ groups = [], tabs = [], values = {}, run = false, firefox = t
 const A = '11111111-1111-4111-8111-111111111111';
 const server = [{ session_id: 's1', client_id: A, agent_id: 'atlas', title: 'Flights', purpose: 'p', group_id: 'g1' }];
 
-test('pairing keeps only a valid redirect for the approval UI', () => {
+test('pairing keeps only a valid redirect for the approval UI', async () => {
   const { controller } = fixture();
   for (const [redirect, expected] of [
     ['http://127.0.0.1:33418/callback', 'http://127.0.0.1:33418/callback'],
     ['not a url', undefined],
   ]) {
     controller.pairing = { code: 'K7MP-4QTX', state: 'ready', expires_at: Date.now() + 300_000, proposal: null };
-    controller.proposal({
+    await controller.proposal({
       request_id: A,
       agent: { id: 'oauth-test', name: 'OAuth client', url: 'https://client.test' },
       redirect_uri: redirect,
@@ -121,6 +121,46 @@ test('pairing keeps only a valid redirect for the approval UI', () => {
     assert.equal(proposal.agent.url, 'https://client.test');
     assert.equal(proposal.redirect_uri, expected);
   }
+});
+
+test('OAuth approval requires the authorization page cookie from this browser', async () => {
+  const { controller, sent } = fixture();
+  const cookie = `__Host-bb-oauth-${'r'.repeat(43)}`;
+  const jars = { default: {}, private: {} };
+  controller.identity = { origin: 'https://bb.test' };
+  controller.api.cookies = {
+    async getAllCookieStores() {
+      return Object.keys(jars).map((id) => ({ id }));
+    },
+    async get({ url, name, storeId }) {
+      assert.equal(url, 'https://bb.test/');
+      const value = jars[storeId][name];
+      return value ? { name, value } : null;
+    },
+  };
+  const propose = async () => {
+    controller.pairing = { code: 'K7MP-4QTX', state: 'ready', expires_at: Date.now() + 300_000, proposal: null };
+    await controller.proposal({
+      request_id: A,
+      agent: { id: 'oauth-test', name: 'OAuth client', url: 'https://client.test' },
+      redirect_uri: 'https://client.test/callback',
+      consent_cookie: cookie,
+    });
+    return controller.snapshot().pairing;
+  };
+
+  const relayed = await propose();
+  assert.equal(relayed.proposal.same_browser, false);
+  assert.throws(() => controller.decidePairing(true), /NOT_AUTHORIZED/);
+  controller.decidePairing(false);
+  assert.deepEqual(sent.at(-1), { type: 'pairing.decision', request_id: A, approved: false });
+
+  jars.private[cookie] = 'secret';
+  const local = await propose();
+  assert.equal(local.proposal.same_browser, true);
+  assert(!JSON.stringify(local).includes('secret'), 'the cookie value never reaches the UI');
+  controller.decidePairing(true);
+  assert.deepEqual(sent.at(-1), { type: 'pairing.decision', request_id: A, approved: true, consent: 'secret' });
 });
 
 test('no inventory is sent until reattach has finished', async () => {

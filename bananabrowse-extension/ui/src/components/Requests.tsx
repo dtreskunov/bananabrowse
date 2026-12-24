@@ -22,20 +22,28 @@ export function Requests({ snapshot }: { snapshot: Snapshot }) {
         <article class="card">
           <h2>
             <Dot color="grey" />
-            Pair with {proposal.agent.name}?
+            Pair with “{proposal.agent.name}”?
           </h2>
           {proposal.agent.url && (
             <p>
-              {hostOf(proposal.agent.url)} publishes this app's identity; its name is self-reported by that site.
+              This app is published at {hostOf(proposal.agent.url)}. The app chose its name, and BananaBrowse can't
+              verify it: anyone who can use {hostOf(proposal.agent.url)} may request access under any name.
               {proposal.redirect_uri && <> Access will be sent to {redirectTarget(proposal.redirect_uri)}.</>} Approve
-              only if you just started connecting this app.
+              only if you just started connecting this app in this browser.
             </p>
           )}
-          <p>{proposal.agent.name} will be able to ask to open browser sessions here. You approve each one.</p>
+          {proposal.same_browser === false ? (
+            <p class="notice" role="alert">
+              This request wasn't started in this browser. If someone asked for your pairing code, they may be trying to
+              control this browser. Decline it.
+            </p>
+          ) : (
+            <p>This app will be able to ask to open browser sessions here. You approve each one.</p>
+          )}
           <Actions>
             <button
               class="primary"
-              disabled={busy.value !== null}
+              disabled={busy.value !== null || proposal.same_browser === false}
               onClick={() => void act('Pairing', () => controller.decidePairing(true))}
             >
               Approve

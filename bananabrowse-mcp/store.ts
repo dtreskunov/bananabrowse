@@ -133,6 +133,12 @@ export class Store {
           this.db.exec(`DELETE FROM pairings WHERE agent_id IN (SELECT id FROM oauth_agents);
             DELETE FROM oauth_agents; DROP TABLE oauth_clients;`);
         });
+      // Codes now name the approving browser, which is paired only on redemption. Codes live two minutes.
+      if (
+        this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='oauth_codes'").get() &&
+        !this.db.prepare("SELECT 1 FROM pragma_table_info('oauth_codes') WHERE name='browser_id'").get()
+      )
+        this.db.exec('DROP TABLE oauth_codes');
       // Additive OAuth tables preserve existing v6 browsers, pairings and sessions.
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS session_requests (
@@ -150,7 +156,7 @@ export class Store {
           expires_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS oauth_codes (
           hash TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES oauth_agents(id) ON DELETE CASCADE,
-          redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL,
+          browser_id TEXT NOT NULL REFERENCES browsers(id) ON DELETE CASCADE, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL,
           expires_at INTEGER NOT NULL, grant_id TEXT REFERENCES oauth_grants(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS oauth_tokens (
           hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
@@ -523,5 +529,23 @@ export class Store {
       .map((row) => row.id as string);
     for (const id of stale) this.deleteBrowser(id);
     return { sessions: expired, browsers: stale };
+  }
+  /**
+   * Removes OAuth identities with no pairing and no authorization code still waiting to be redeemed,
+   * except `pending` ones whose authorization is still awaiting approval.
+   */
+  pruneOAuthAgents(pending: Iterable<string> = []): void {
+    const keep = new Set(pending);
+    const orphans = this.db
+      .prepare(
+        `SELECT id FROM oauth_agents WHERE NOT EXISTS (SELECT 1 FROM pairings p WHERE p.agent_id=oauth_agents.id)
+         AND NOT EXISTS (SELECT 1 FROM oauth_codes c
+           WHERE c.agent_id=oauth_agents.id AND c.grant_id IS NULL AND c.expires_at>?)`,
+      )
+      .all(this.now())
+      .map((row) => String(row.id))
+      .filter((id) => !keep.has(id));
+    const remove = this.db.prepare('DELETE FROM oauth_agents WHERE id=?');
+    for (const id of orphans) remove.run(id);
   }
 }

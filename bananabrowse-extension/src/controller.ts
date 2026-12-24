@@ -111,7 +111,10 @@ interface Pairing {
   code: string;
   state: string;
   expires_at: number | null;
-  proposal: { request_id: string; agent: Agent; redirect_uri?: string } | null;
+  /** `same_browser` is set for OAuth bootstrap: whether this browser opened the authorization page. */
+  proposal: { request_id: string; agent: Agent; redirect_uri?: string; same_browser?: boolean } | null;
+  /** The authorization page's consent cookie value, sent back as proof on approval; never shown. */
+  consent?: string;
 }
 interface StorageArea {
   get(keys: string | string[]): Promise<Wire>;
@@ -135,6 +138,7 @@ const FEED_LIMIT = 200;
 const SYNC_KEEPALIVE_MS = 30 * 60_000;
 const SESSION_IDLE_MS = 60 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONSENT_COOKIE = /^__Host-bb-oauth-[A-Za-z0-9_-]{16,128}$/;
 const TAB_VALUE = 'bananabrowse';
 const READ_OPERATIONS = [
   'get_text',
@@ -1258,10 +1262,18 @@ export class Controller {
     this.clearNotification('bananabrowse-pairing');
     this.changed();
   }
-  proposal(message: Wire) {
-    if (!this.pairing || !UUID.test(message.request_id || '') || !message.agent?.id) return;
-    this.pairing.state = 'proposed';
-    this.pairing.proposal = {
+  async proposal(message: Wire) {
+    const pairing = this.pairing;
+    if (!pairing || !UUID.test(message.request_id || '') || !message.agent?.id) return;
+    const consentCookie =
+      typeof message.consent_cookie === 'string' && CONSENT_COOKIE.test(message.consent_cookie)
+        ? message.consent_cookie
+        : undefined;
+    const consent = consentCookie && (await this.consentCookie(consentCookie));
+    if (this.pairing !== pairing) return;
+    pairing.state = 'proposed';
+    pairing.consent = consent || undefined;
+    pairing.proposal = {
       request_id: message.request_id,
       agent: {
         id: message.agent.id,
@@ -1273,23 +1285,47 @@ export class Controller {
       URL.canParse(message.redirect_uri)
         ? { redirect_uri: message.redirect_uri }
         : {}),
+      ...(consentCookie ? { same_browser: !!consent } : {}),
     };
     this.notify(
       'bananabrowse-pairing',
       'Approve BananaBrowse pairing?',
-      `${this.pairing.proposal.agent.name} wants to use this browser.`,
+      `${pairing.proposal.agent.name} wants to use this browser.`,
     );
     this.changed();
   }
+  /** Reads the authorization page's HttpOnly consent cookie from any cookie store this extension can see. */
+  async consentCookie(name: string): Promise<string | undefined> {
+    const cookies = this.api.cookies;
+    if (!cookies || !this.identity) return undefined;
+    const url = `${this.identity.origin}/`;
+    for (const store of await cookies.getAllCookieStores()) {
+      const cookie = await cookies.get({ url, name, storeId: store.id });
+      if (cookie?.value) return cookie.value;
+    }
+    return undefined;
+  }
   decidePairing(approved: boolean) {
-    const proposal = this.pairing?.proposal;
+    const pairing = this.pairing;
+    const proposal = pairing?.proposal;
     if (!proposal) fail('ACTION_EXPIRED');
-    this.send({ type: 'pairing.decision', request_id: proposal.request_id, approved });
+    // An OAuth request started in another browser can only be declined.
+    if (approved && proposal.same_browser === false) fail('NOT_AUTHORIZED');
+    this.send({
+      type: 'pairing.decision',
+      request_id: proposal.request_id,
+      approved,
+      ...(approved && pairing.consent ? { consent: pairing.consent } : {}),
+    });
     this.addFeed({
       kind: 'pairing',
       agent_id: proposal.agent.id,
       status: approved ? 'complete' : 'cancelled',
-      description: approved ? `Paired with ${proposal.agent.name}.` : `Declined pairing with ${proposal.agent.name}.`,
+      description: approved
+        ? pairing.consent
+          ? `Approved ${proposal.agent.name}.`
+          : `Paired with ${proposal.agent.name}.`
+        : `Declined pairing with ${proposal.agent.name}.`,
     });
     this.pairing = null;
     this.clearNotification('bananabrowse-pairing');

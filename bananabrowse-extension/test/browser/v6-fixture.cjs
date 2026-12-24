@@ -191,8 +191,10 @@ async function startService(directory) {
   /**
    * Runs Atlas's OAuth bootstrap with a pairing code from the extension window. Resolves with a
    * connected MCP client once the person approves the pairing card in the extension.
+   * `installCookie({ name, value, url })` gives the browser under test the authorization page's
+   * consent cookie, as if it had opened the page; omit it to simulate a relayed pairing code.
    */
-  const authorize = async (code) => {
+  const authorize = async (code, installCookie) => {
     const base = `http://127.0.0.1:${address.port}`;
     const verifier = randomBytes(32).toString('base64url');
     const params = new URLSearchParams({
@@ -205,13 +207,16 @@ async function startService(directory) {
     const page = await fetch(`${base}/oauth/authorize?${params}`);
     if (page.status !== 200) throw new Error(`Authorization page failed: ${page.status}`);
     const html = await page.text();
+    const cookie = page.headers.get('set-cookie').split(';')[0];
+    const [name, value] = cookie.split('=');
+    await installCookie?.({ name, value, url: `${origin}/` });
     const response = await fetch(`${base}/oauth/authorize`, {
       method: 'POST',
       redirect: 'manual',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Origin: origin,
-        Cookie: page.headers.get('set-cookie').split(';')[0],
+        Cookie: cookie,
       },
       body: new URLSearchParams({
         request_id: /name="request_id" value="([^"]+)"/.exec(html)[1],

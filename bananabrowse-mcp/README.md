@@ -31,9 +31,20 @@ The browser authorization page asks for a pairing code from **Pair an agent** in
 the extension window. Submitting the form sends a pairing proposal to that
 extension. No authorization code is returned until the person approves there.
 The page and extension show the metadata document's host as the client's
-website, its self-reported `client_name` (for example “NanoClaw credential
-gateway wants to use BananaBrowse”) and where access will be returned. Keep the
-extension open while authorizing.
+website, its `client_name` (for example “NanoClaw credential gateway”) and where
+access will be returned. The name is chosen by the client and is not verified;
+on a multi-user client host anyone can choose any name. Keep the extension open
+while authorizing.
+
+Approval must come from the browser that opened the authorization page. The
+proposal names the page's HttpOnly consent cookie (`__Host-bb-oauth-<request>`);
+the extension reads it from its own cookie stores (`cookies` permission and the
+service's host permission) and returns its value with the approval, which the
+server checks. A relayed pairing code typed on another device has no such
+cookie, so the extension only offers Decline. Each OAuth proposal belongs to one
+authorization page. Approval records the browser on the authorization code;
+the browser is paired only when the client redeems the code. Identities whose
+codes expire unredeemed are removed.
 
 An OAuth identity is distinct from a client ID: users of the same client do
 not see each other's browsers. The identity can

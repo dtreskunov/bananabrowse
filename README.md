@@ -91,14 +91,19 @@ Configure an MCP client that supports client ID metadata documents with
 client identifies itself by the HTTPS URL of its metadata document and opens a
 BananaBrowse authorization page:
 
-1. Open the BananaBrowse extension window and click **Pair an agent**.
+1. Open the BananaBrowse extension window in the same browser and click
+   **Pair an agent**.
 2. Enter its code on the authorization page and click **Connect**.
 3. Return to the extension and **Approve** the OAuth client's request.
 
 The extension shows the website that published the client's metadata and
-where access will be sent. The client's name is self-reported by that website,
-so approve only a connection you started. Each session still needs your
-approval.
+where access will be sent. **The name is chosen by the app and can't be
+verified.** On a shared service such as a hosted agent platform, anyone with an
+account can request access under any name, so approve only a connection you
+just started. Approval works only in the browser where the authorization page
+is open: if someone else starts a connection and asks you for your pairing code,
+the extension blocks approval. Never share pairing codes. Each session still
+needs your approval.
 
 **One OAuth identity can use multiple browser registrations.** After connecting,
 give the agent a pairing code from another browser and approve its `pair_browser`
@@ -215,8 +220,10 @@ Firefox 153+ native API requirement and full RDP/restart gate.
   key-bound refresh token yields 10-minute access tokens for the WebSocket.
   Registration alone grants nothing.
 - Pairing requires a code shown in the browser plus explicit approval of the
-  agent. OAuth clients show the website hosting their metadata document, a
-  self-reported name and where access will be sent. Every new session needs
+  agent. OAuth clients show the website hosting their metadata document, an
+  unverified app-chosen name and where access will be sent. OAuth approval
+  requires the authorization page's cookie in the approving browser, and the
+  browser is paired only when the client redeems the authorization code. Every new session needs
   another MCP approval; OAuth bootstrap and browser OS permissions stay local.
 - Agents only ever see their own browsers, sessions and tabs. Unknown and
   foreign IDs both return `NOT_FOUND`.

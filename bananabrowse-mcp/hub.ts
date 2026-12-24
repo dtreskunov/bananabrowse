@@ -168,6 +168,14 @@ interface Proposal {
   agent_id: string;
   waiters: Set<Finish>;
   mcp?: boolean;
+  /** Hash of the OAuth consent cookie that proves the approving browser opened the authorization page. */
+  consent_hash?: string;
+}
+/** The pending OAuth authorization page: where access goes and the browser cookie that submitted it. */
+export interface OAuthConsent {
+  redirect_uri: string;
+  cookie: string;
+  secret: string;
 }
 interface CodeEntry {
   browser_id: string;
@@ -283,9 +291,7 @@ export class Hub {
     this.store = store;
     this.config = config;
     this.now = config.now || Date.now;
-    store.db
-      .prepare('DELETE FROM oauth_agents WHERE NOT EXISTS (SELECT 1 FROM pairings WHERE agent_id=oauth_agents.id)')
-      .run();
+    store.pruneOAuthAgents();
     this.agents = new Map(store.oauthAgents().map((agent) => [agent.id, agent]));
     store.pruneAgents([...this.agents.keys()]);
     this.artifacts = new ArtifactStore({ directory: config.artifacts ?? null, now: this.now });
@@ -767,32 +773,58 @@ export class Hub {
       requireValue(!proposal.mcp || fromMcp, 'NOT_AUTHORIZED');
       this.codes.delete(key);
       const { agent_id, waiters } = proposal;
-      if (m.approved && this.agents.has(agent_id)) {
-        const before = this.store.browser(conn.browser_id!)!.name;
-        const name = this.store.pair(agent_id, conn.browser_id!);
-        audit('browser_paired', { browser_id: conn.browser_id, agent_id });
-        if (name !== before) this.send(conn, { type: 'browser', name });
-        this.pushAgents(conn);
+      const proven = !proposal.consent_hash || matchesSessionToken(m.consent, proposal.consent_hash);
+      if (m.approved && !proven) audit('oauth_consent_unverified', { browser_id: conn.browser_id, agent_id });
+      if (!m.approved || !proven || !this.agents.has(agent_id)) {
+        for (const waiter of [...waiters]) waiter(new Fault('ACTION_DECLINED'));
+      } else if (proposal.consent_hash) {
+        // OAuth bootstrap pairs only when the client redeems the authorization code.
+        for (const waiter of [...waiters]) waiter(null, { browser_id: conn.browser_id });
+      } else {
+        const name = this.pairAgent(agent_id, conn.browser_id!);
         for (const waiter of [...waiters]) waiter(null, { browser_id: conn.browser_id, name, paired: true });
-      } else for (const waiter of [...waiters]) waiter(new Fault('ACTION_DECLINED'));
+      }
       return;
     }
   }
-  async authorizeOAuth(clientId: string, code: unknown, redirectUri: string, signal: AbortSignal): Promise<Agent> {
+  /** Agents with a pairing proposal still awaiting a decision. */
+  pendingAgents(): Set<string> {
+    const pending = new Set<string>();
+    for (const { proposal } of this.codes.values()) if (proposal?.waiters.size) pending.add(proposal.agent_id);
+    return pending;
+  }
+  /** Pairs and tells the browser, if online, about its (possibly deduplicated) name and agents. */
+  pairAgent(agentId: string, browserId: string): string {
+    const before = this.store.browser(browserId)!.name;
+    const name = this.store.pair(agentId, browserId);
+    audit('browser_paired', { browser_id: browserId, agent_id: agentId });
+    const conn = this.online(browserId);
+    if (conn) {
+      if (name !== before) this.send(conn, { type: 'browser', name });
+      this.pushAgents(conn);
+    }
+    return name;
+  }
+  /** Resolves with the identity and the approving browser; the caller pairs them when the code is redeemed. */
+  async authorizeOAuth(
+    clientId: string,
+    code: unknown,
+    consent: OAuthConsent,
+    signal: AbortSignal,
+  ): Promise<{ agent: Agent; browser_id: string }> {
     const entry = this.codes.get(this.codeHash(code));
     requireValue(entry && entry.expires > this.now(), 'PAIRING_UNAVAILABLE', 404);
     const agent = this.store.oauthAgent(clientId, entry.browser_id);
     this.agents.set(agent.id, this.agents.get(agent.id) || agent);
+    let approved = false;
     try {
-      await this.pairBrowser(agent.id, code, PAIRING_CODE_MS, signal, redirectUri);
-      return this.agents.get(agent.id)!;
+      const { browser_id } = await this.pairBrowser(agent.id, code, PAIRING_CODE_MS, signal, consent);
+      approved = true;
+      return { agent: this.agents.get(agent.id)!, browser_id };
     } finally {
-      const waiting = [...this.codes.values()].some(
-        (row) => row.proposal?.agent_id === agent.id && row.proposal.waiters.size,
-      );
-      if (!waiting && !this.store.browsersForAgent(agent.id).length) {
-        this.store.db.prepare('DELETE FROM oauth_agents WHERE id=?').run(agent.id);
-        this.agents.delete(agent.id);
+      if (!approved) {
+        this.store.pruneOAuthAgents(this.pendingAgents());
+        if (!this.store.oauthAgents().some((row) => row.id === agent.id)) this.agents.delete(agent.id);
       }
     }
   }
@@ -801,8 +833,8 @@ export class Hub {
     code: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
-    // OAuth bootstrap: always asks locally and shows where access will be returned.
-    oauthRedirect?: string,
+    // OAuth bootstrap: always asks locally, shows where access will be returned and requires same-browser proof.
+    oauth?: OAuthConsent,
     elicit?: Elicit,
   ): Promise<Wire> {
     this.rates.take(`pair:${agentId}`, 20);
@@ -810,13 +842,18 @@ export class Hub {
     const key = this.codeHash(code),
       entry = this.codes.get(key);
     requireValue(entry && entry.expires > this.now(), 'PAIRING_UNAVAILABLE', 404);
-    if (oauthRedirect === undefined && this.store.paired(agentId, entry.browser_id)) {
+    if (!oauth && this.store.paired(agentId, entry.browser_id)) {
       const browser = this.store.browser(entry.browser_id)!;
       return { browser_id: browser.id, name: browser.name, paired: true };
     }
     const conn = this.online(entry.browser_id);
     requireValue(conn && conn.connection_id === entry.connection_id, 'PAIRING_UNAVAILABLE', 404);
-    requireValue(!entry.proposal || entry.proposal.agent_id === agentId, 'PAIRING_UNAVAILABLE', 404);
+    // An OAuth proposal is bound to one authorization page, so it is never shared.
+    requireValue(
+      !entry.proposal || (!oauth && !entry.proposal.consent_hash && entry.proposal.agent_id === agentId),
+      'PAIRING_UNAVAILABLE',
+      404,
+    );
     if (elicit) {
       requireValue(!entry.proposal, 'PAIRING_UNAVAILABLE', 404);
       requireExtension(conn, 'mcp_elicitation');
@@ -860,12 +897,17 @@ export class Hub {
       }
     }
     if (!entry.proposal) {
-      entry.proposal = { request_id: randomUUID(), agent_id: agentId, waiters: new Set() };
+      entry.proposal = {
+        request_id: randomUUID(),
+        agent_id: agentId,
+        waiters: new Set(),
+        ...(oauth ? { consent_hash: hash(oauth.secret) } : {}),
+      };
       this.send(conn, {
         type: 'pairing.proposal',
         request_id: entry.proposal.request_id,
         agent: this.agent(agentId),
-        ...(oauthRedirect ? { redirect_uri: oauthRedirect } : {}),
+        ...(oauth ? { redirect_uri: oauth.redirect_uri, consent_cookie: oauth.cookie } : {}),
         expires_at: entry.expires,
       });
     }
@@ -1718,6 +1760,7 @@ export class Hub {
     if (this.now() - this.lastStoreSweep >= 5_000) {
       this.lastStoreSweep = this.now();
       for (const id of this.store.sweep().browsers) audit('browser_pruned', { browser_id: id });
+      this.store.pruneOAuthAgents(this.pendingAgents());
       this.artifacts.sweep();
       this.reconcile();
     }

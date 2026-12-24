@@ -64,10 +64,21 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
     await expect(app.getByText(/Expires in/)).toBeVisible();
     const code = (await app.locator('output.code').textContent()).trim();
     expect(code).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-    const connecting = service.authorize(code);
-    await expect(app.getByRole('heading', { name: 'Pair with Atlas?' })).toBeVisible();
-    await expect(app.getByText("atlas.example publishes this app's identity")).toBeVisible();
-    await expect(app.getByText('Access will be sent to atlas.example.')).toBeVisible();
+    // A relayed code: this browser never opened the authorization page, so it can only decline.
+    const relayed = service.authorize(code).catch((error) => error);
+    await expect(app.getByRole('heading', { name: 'Pair with “Atlas”?' })).toBeVisible();
+    await expect(app.getByText("This request wasn't started in this browser.")).toBeVisible();
+    await expect(app.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    await app.getByRole('button', { name: 'Decline' }).click();
+    expect((await relayed).message).toBe('Authorization was declined');
+
+    await app.getByRole('button', { name: 'Pair an agent' }).click();
+    const connecting = service.authorize((await app.locator('output.code').textContent()).trim(), (cookie) =>
+      context.addCookies([{ ...cookie, secure: true, httpOnly: true, sameSite: 'Strict' }]),
+    );
+    await expect(app.getByRole('heading', { name: 'Pair with “Atlas”?' })).toBeVisible();
+    await expect(app.getByText(/This app is published at atlas\.example\. The app chose its name/)).toBeVisible();
+    await expect(app.getByText(/Access will be sent to atlas\.example\./)).toBeVisible();
     await app.getByRole('button', { name: 'Approve' }).click();
     const agent = await connecting;
     const [paired] = await agent.call('list_browsers');
@@ -389,7 +400,9 @@ test('v6 Chrome new browser run (simulated): group IDs change, the user confirms
     await expect(app.locator('.app')).toHaveAttribute('data-phase', 'online', { timeout: 15_000 });
     await app.getByRole('button', { name: 'Pair an agent' }).click();
     await expect(app.getByText(/Expires in/)).toBeVisible();
-    const connecting = service.authorize((await app.locator('output.code').textContent()).trim());
+    const connecting = service.authorize((await app.locator('output.code').textContent()).trim(), (cookie) =>
+      context.addCookies([{ ...cookie, secure: true, httpOnly: true, sameSite: 'Strict' }]),
+    );
     await app.getByRole('button', { name: 'Approve' }).click();
     const agent = await connecting;
     const [paired] = await agent.call('list_browsers');

@@ -1,9 +1,10 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { validName } from '../shared/protocol.js';
+import { fetchClientMetadata } from './client-metadata.js';
 import type { Agent, Config } from './config.js';
 import { Fault, audit, failureCode } from './errors.js';
-import { body, json, readBody } from './http.js';
+import { json, readBody } from './http.js';
 import type { Hub } from './hub.js';
 import { RateLimiter } from './rate.js';
 import { hash, token, type Store } from './store.js';
@@ -14,14 +15,11 @@ const PENDING_MS = 300_000;
 const CODE_MS = 120_000;
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
-type AuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+/** A public client identified by its Client ID Metadata Document URL. */
 interface Client {
   id: string;
   name: string;
-  url: string | null;
   redirect_uris: string;
-  auth_method: AuthMethod;
-  secret_hash: string | null;
 }
 interface Pending {
   client: Client;
@@ -59,24 +57,74 @@ class OAuthFault extends Fault {
 function check(value: unknown, code: string, description: string, status = 400): asserts value {
   if (!value) throw new OAuthFault(code, description, status);
 }
-function parseUrl(value: unknown): URL {
-  check(typeof value === 'string' && value.length <= 2048, 'invalid_client_metadata', 'Invalid URL.');
-  const url = URL.parse(value);
+function redirectUri(value: unknown): void {
+  const url = typeof value === 'string' && value.length <= 2048 && !/[\s#]/.test(value) ? URL.parse(value) : null;
   check(
     url &&
-      !/\s/.test(value) &&
       !url.username &&
       !url.password &&
-      !value.includes('#') &&
       (url.protocol === 'https:' ||
         (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))),
-    'invalid_client_metadata',
-    'URLs must use HTTPS (HTTP is allowed only for loopback addresses), without credentials or fragments.',
+    'invalid_client',
+    'Redirect URIs must use HTTPS (HTTP is allowed only for loopback addresses), without credentials or fragments.',
+  );
+}
+/** Client IDs are canonical HTTPS URLs with a path and no query, fragment or credentials. */
+function clientIdUrl(value: string | null): URL {
+  const url = value && value.length <= 2048 ? URL.parse(value) : null;
+  check(
+    url &&
+      url.href === value &&
+      url.protocol === 'https:' &&
+      url.pathname !== '/' &&
+      !url.username &&
+      !url.password &&
+      !/[?#]/.test(value),
+    'invalid_client',
+    'The client ID must be the HTTPS URL of a client metadata document.',
   );
   return url;
 }
-function equalHash(value: string, digest: string): boolean {
-  return timingSafeEqual(Buffer.from(hash(value), 'hex'), Buffer.from(digest, 'hex'));
+/** Validates a client ID metadata document fetched from `url`. */
+function clientFromDocument(url: URL, doc: Record<string, unknown>): Client {
+  check(doc.client_id === url.href, 'invalid_client', 'The metadata document does not match the client ID.');
+  check(
+    Array.isArray(doc.redirect_uris) && doc.redirect_uris.length > 0 && doc.redirect_uris.length <= 10,
+    'invalid_client',
+    'The metadata document must list 1 to 10 redirect URIs.',
+  );
+  for (const uri of doc.redirect_uris) redirectUri(uri);
+  check(
+    doc.client_name === undefined || validName(doc.client_name),
+    'invalid_client',
+    'Invalid client name in the metadata document.',
+  );
+  check(
+    (doc.token_endpoint_auth_method ?? 'none') === 'none' &&
+      doc.client_secret === undefined &&
+      doc.client_secret_expires_at === undefined,
+    'invalid_client',
+    'Only public clients (token_endpoint_auth_method "none") are supported.',
+  );
+  check(
+    doc.grant_types === undefined ||
+      (Array.isArray(doc.grant_types) &&
+        doc.grant_types.includes('authorization_code') &&
+        doc.grant_types.every((value: unknown) => ['authorization_code', 'refresh_token'].includes(String(value)))),
+    'invalid_client',
+    'Unsupported grant types in the metadata document.',
+  );
+  check(
+    doc.response_types === undefined ||
+      (Array.isArray(doc.response_types) && doc.response_types.length === 1 && doc.response_types[0] === 'code'),
+    'invalid_client',
+    'Only the code response type is supported.',
+  );
+  return {
+    id: url.href,
+    name: (doc.client_name as string | undefined)?.trim() || url.host,
+    redirect_uris: JSON.stringify(doc.redirect_uris),
+  };
 }
 function unique(params: URLSearchParams): void {
   check(new Set(params.keys()).size === [...params.keys()].length, 'invalid_request', 'Duplicate parameters.');
@@ -99,6 +147,7 @@ export class OAuth {
   private readonly pending = new Map<string, Pending>();
   private readonly rates: RateLimiter;
   private readonly now: () => number;
+  private readonly fetchMetadata: (url: URL) => Promise<unknown>;
   private lastSweep = 0;
   readonly resource: string;
   constructor(
@@ -107,14 +156,41 @@ export class OAuth {
     private readonly hub: Hub,
   ) {
     this.now = config.now || Date.now;
+    this.fetchMetadata = config.fetchClientMetadata || fetchClientMetadata;
     this.rates = new RateLimiter(this.now);
     this.resource = `${config.origin}/mcp`;
   }
 
   private client(id: string | null): Client {
-    const client = id && this.store.db.prepare('SELECT * FROM oauth_clients WHERE id=?').get(id);
+    const client = id && this.store.db.prepare('SELECT id,name,redirect_uris FROM oauth_clients WHERE id=?').get(id);
     check(client, 'invalid_client', 'Unknown client.', 401);
     return client as unknown as Client;
+  }
+  /** Fetches, validates and caches the client's metadata document (CIMD). */
+  private async verifiedClient(id: string | null): Promise<Client> {
+    const url = clientIdUrl(id);
+    this.rates.take('client-metadata:global', 120);
+    const data = await this.fetchMetadata(url);
+    check(
+      data && typeof data === 'object' && !Array.isArray(data),
+      'invalid_client',
+      `Could not fetch a client metadata document from ${url.href}.`,
+    );
+    const client = clientFromDocument(url, data as Record<string, unknown>);
+    check(
+      this.store.db.prepare('SELECT 1 FROM oauth_clients WHERE id=?').get(client.id) ||
+        Number(this.store.db.prepare('SELECT count(*) AS n FROM oauth_clients').get()!.n) < 10_000,
+      'temporarily_unavailable',
+      'Client capacity reached.',
+      429,
+    );
+    this.store.db
+      .prepare(
+        `INSERT INTO oauth_clients(id,name,redirect_uris,fetched_at) VALUES(?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,redirect_uris=excluded.redirect_uris,fetched_at=excluded.fetched_at`,
+      )
+      .run(client.id, client.name, client.redirect_uris, this.now());
+    return client;
   }
   private resourceMatches(params: URLSearchParams): void {
     check(!params.has('resource') || params.get('resource') === this.resource, 'invalid_target', 'Invalid resource.');
@@ -129,7 +205,7 @@ export class OAuth {
     this.store.db.prepare("DELETE FROM oauth_tokens WHERE kind='access' AND expires_at<=?").run(now);
     this.store.db
       .prepare(
-        `DELETE FROM oauth_clients WHERE created_at<=? AND NOT EXISTS
+        `DELETE FROM oauth_clients WHERE fetched_at<=? AND NOT EXISTS
          (SELECT 1 FROM oauth_agents a WHERE a.client_id=oauth_clients.id)`,
       )
       .run(now - 24 * 60 * 60_000);
@@ -141,8 +217,7 @@ export class OAuth {
       '/.well-known/oauth-protected-resource',
       '/.well-known/oauth-protected-resource/mcp',
     ].includes(path);
-    if (!metadata && !['/oauth/register', '/oauth/authorize', '/oauth/token', '/oauth/revoke'].includes(path))
-      return false;
+    if (!metadata && !['/oauth/authorize', '/oauth/token', '/oauth/revoke'].includes(path)) return false;
     try {
       this.sweep();
       this.rates.take(`oauth:${req.socket.remoteAddress}`, 120);
@@ -152,7 +227,7 @@ export class OAuth {
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
             'Access-Control-Allow-Methods': metadata ? 'GET, OPTIONS' : 'POST, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Allow-Headers': 'Content-Type',
           });
           res.end();
           return true;
@@ -168,12 +243,12 @@ export class OAuth {
                 issuer: this.config.origin,
                 authorization_endpoint: `${this.config.origin}/oauth/authorize`,
                 token_endpoint: `${this.config.origin}/oauth/token`,
-                registration_endpoint: `${this.config.origin}/oauth/register`,
                 revocation_endpoint: `${this.config.origin}/oauth/revoke`,
+                client_id_metadata_document_supported: true,
                 response_types_supported: ['code'],
                 grant_types_supported: ['authorization_code', 'refresh_token'],
-                token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-                revocation_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+                token_endpoint_auth_methods_supported: ['none'],
+                revocation_endpoint_auth_methods_supported: ['none'],
                 code_challenge_methods_supported: ['S256'],
                 scopes_supported: ['mcp'],
                 authorization_response_iss_parameter_supported: true,
@@ -188,17 +263,14 @@ export class OAuth {
         );
       } else if (path === '/oauth/authorize') {
         check(['GET', 'POST'].includes(req.method!), 'invalid_request', 'Method not allowed.', 405);
-        if (req.method === 'GET') this.authorizationPage(res, url.searchParams);
+        if (req.method === 'GET') await this.authorizationPage(res, url.searchParams);
         else await this.authorize(req, res);
       } else {
         check(req.method === 'POST' && !url.search, 'invalid_request', 'Expected POST without query parameters.', 405);
-        if (path === '/oauth/register') await this.register(req, res);
-        else {
-          const params = await form(req);
-          const client = this.authenticateClient(req, params);
-          if (path === '/oauth/token') this.exchange(res, client, params);
-          else this.revoke(res, client, params);
-        }
+        const params = await form(req);
+        const client = this.authenticateClient(req, params);
+        if (path === '/oauth/token') this.exchange(res, client, params);
+        else this.revoke(res, client, params);
       }
       // eslint-disable-next-line no-catch-all/no-catch-all -- OAuth HTTP boundary: failures are audited and returned as OAuth errors
     } catch (error) {
@@ -209,108 +281,22 @@ export class OAuth {
           ? error
           : error instanceof Fault && error.code === 'RATE_LIMITED'
             ? new OAuthFault('temporarily_unavailable', 'Too many requests.', 429)
-            : error instanceof Fault &&
-                ['INVALID_JSON', 'CONTENT_TYPE_REQUIRED', 'PAYLOAD_TOO_LARGE'].includes(error.code)
+            : error instanceof Fault && error.code === 'PAYLOAD_TOO_LARGE'
               ? new OAuthFault('invalid_request', 'Invalid request body.', error.status)
               : new OAuthFault('server_error', 'Authorization server error.', 500);
       if (path === '/oauth/authorize' && fault.code === 'invalid_client') {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>BananaBrowse sign-in expired</title><h1>BananaBrowse sign-in expired</h1>
-<p>This app's registration is no longer valid. Return to the app and restart sign-in with a fresh registration.</p></html>`);
-      } else {
-        if (fault.code === 'invalid_client') res.setHeader('WWW-Authenticate', 'Basic realm="BananaBrowse OAuth"');
-        json(res, fault.status, { error: fault.code, error_description: fault.description });
-      }
+<title>BananaBrowse can't verify this app</title><h1>BananaBrowse can't verify this app</h1>
+<p>${escape(fault.description)}</p>
+<p>BananaBrowse accepts only apps that publish an OAuth client metadata document. Return to the app and try again, or ask its developer to support client ID metadata documents.</p></html>`);
+      } else json(res, fault.status, { error: fault.code, error_description: fault.description });
     }
     return true;
   }
 
-  private async register(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    this.rates.take('register:global', 60);
-    const data = await body(req, 16_384);
-    check(
-      Array.isArray(data.redirect_uris) && data.redirect_uris.length > 0 && data.redirect_uris.length <= 10,
-      'invalid_client_metadata',
-      'Provide 1 to 10 redirect URIs.',
-    );
-    for (const uri of data.redirect_uris) parseUrl(uri);
-    check(
-      data.client_name === undefined || validName(data.client_name),
-      'invalid_client_metadata',
-      'Invalid client name.',
-    );
-    if (data.client_uri !== undefined) parseUrl(data.client_uri);
-    const method =
-      data.token_endpoint_auth_method === undefined ? 'client_secret_basic' : data.token_endpoint_auth_method;
-    check(
-      ['none', 'client_secret_post', 'client_secret_basic'].includes(method),
-      'invalid_client_metadata',
-      'Unsupported client authentication method.',
-    );
-    check(
-      data.grant_types === undefined ||
-        (Array.isArray(data.grant_types) &&
-          data.grant_types.includes('authorization_code') &&
-          data.grant_types.every((value: unknown) => ['authorization_code', 'refresh_token'].includes(String(value)))),
-      'invalid_client_metadata',
-      'Unsupported grant types.',
-    );
-    check(
-      data.response_types === undefined ||
-        (Array.isArray(data.response_types) && data.response_types.length === 1 && data.response_types[0] === 'code'),
-      'invalid_client_metadata',
-      'Only the code response type is supported.',
-    );
-    check(data.scope === undefined || data.scope === 'mcp', 'invalid_client_metadata', 'Unsupported scope.');
-    check(
-      Number(this.store.db.prepare('SELECT count(*) AS n FROM oauth_clients').get()!.n) < 10_000,
-      'temporarily_unavailable',
-      'Client registration capacity reached.',
-      429,
-    );
-    const id = token(),
-      secret = method === 'none' ? null : token(),
-      name = data.client_name?.trim() || 'MCP client',
-      created = this.now();
-    this.store.db
-      .prepare(
-        `INSERT INTO oauth_clients(id,name,url,redirect_uris,auth_method,secret_hash,created_at)
-         VALUES(?,?,?,?,?,?,?)`,
-      )
-      .run(
-        id,
-        name,
-        data.client_uri || null,
-        JSON.stringify(data.redirect_uris),
-        method,
-        secret && hash(secret),
-        created,
-      );
-    audit('oauth_client_registered');
-    json(res, 201, {
-      client_id: id,
-      client_id_issued_at: Math.floor(created / 1000),
-      ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
-      client_name: name,
-      ...(data.client_uri ? { client_uri: data.client_uri } : {}),
-      redirect_uris: data.redirect_uris,
-      token_endpoint_auth_method: method,
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-      scope: 'mcp',
-    });
-  }
-
-  private authorizationPage(res: ServerResponse, params: URLSearchParams): void {
+  private async authorizationPage(res: ServerResponse, params: URLSearchParams): Promise<void> {
     unique(params);
-    const client = this.client(params.get('client_id'));
-    const redirect = params.get('redirect_uri');
-    check(
-      redirect && (JSON.parse(client.redirect_uris) as string[]).includes(redirect),
-      'invalid_request',
-      'The redirect URI is not registered for this client.',
-    );
     check(params.get('response_type') === 'code', 'unsupported_response_type', 'Only code is supported.');
     check(
       params.get('code_challenge_method') === 'S256' && CHALLENGE.test(params.get('code_challenge') || ''),
@@ -321,6 +307,13 @@ export class OAuth {
     check(!params.has('scope') || params.get('scope') === 'mcp', 'invalid_scope', 'Unsupported scope.');
     check((params.get('state')?.length || 0) <= 2048, 'invalid_request', 'State is too long.');
     check(this.pending.size < 1000, 'temporarily_unavailable', 'Too many pending authorizations.', 429);
+    const client = await this.verifiedClient(params.get('client_id'));
+    const redirect = params.get('redirect_uri');
+    check(
+      redirect && (JSON.parse(client.redirect_uris) as string[]).includes(redirect),
+      'invalid_request',
+      "The redirect URI is not listed in this client's metadata document.",
+    );
     const id = token(),
       csrf = token(),
       nonce = token();
@@ -346,10 +339,10 @@ export class OAuth {
     res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>${escape(client.name)} wants to use BananaBrowse</title><style nonce="${nonce}">body{font:18px system-ui;max-width:36em;margin:4em auto;padding:1em}input,button{font:inherit;margin:.5em 0;padding:.5em}code{overflow-wrap:anywhere}</style>
 <h1>${escape(client.name)} wants to use BananaBrowse</h1>
-<p>This client's name${client.url ? ` and website (${escape(client.url)})` : ''} are self-reported, not verified by the operator.</p>
-<p>The authorization result will return to <code>${escape(redirect)}</code>. Continue only if you started connecting this client.</p>
+<p><strong>${escape(new URL(client.id).host)}</strong> publishes this app's identity. Its name is self-reported by that site.</p>
+<p>The authorization result will return to <code>${escape(redirect)}</code>. Continue only if you started connecting this app.</p>
 <ol><li>Open your BananaBrowse extension window and click <strong>Pair an agent</strong>.</li>
-<li>Enter the pairing code below and click Connect.</li><li>Return to the extension and <strong>Approve</strong> this client's request. You still approve each browser session separately.</li></ol>
+<li>Enter the pairing code below and click Connect.</li><li>Return to the extension and <strong>Approve</strong> this app's request. You still approve each browser session separately.</li></ol>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="request_id" value="${id}">
 <input type="hidden" name="csrf" value="${csrf}"><label>Pairing code <input name="code" autocomplete="off" maxlength="32" required autofocus></label>
 <p><button name="decision" value="approve">Connect</button> <button name="decision" value="deny" formnovalidate>Cancel</button></p></form></html>`);
@@ -387,7 +380,12 @@ export class OAuth {
     const closed = () => abort.abort(new Fault('COMMAND_CANCELLED'));
     res.once('close', closed);
     try {
-      const agent = await this.hub.authorizeOAuth(pending.client.id, params.get('code'), abort.signal);
+      const agent = await this.hub.authorizeOAuth(
+        pending.client.id,
+        params.get('code'),
+        pending.redirect,
+        abort.signal,
+      );
       check(!abort.signal.aborted, 'access_denied', 'Authorization cancelled.');
       const code = token();
       this.store.db
@@ -411,36 +409,13 @@ export class OAuth {
   }
 
   private authenticateClient(req: IncomingMessage, params: URLSearchParams): Client {
-    let id = params.get('client_id'),
-      secret = params.get('client_secret');
-    let method: AuthMethod = secret === null ? 'none' : 'client_secret_post';
-    if (req.headers.authorization) {
-      check(secret === null, 'invalid_request', 'Multiple client authentication methods.');
-      const match = /^Basic ([A-Za-z0-9+/]+=*)$/i.exec(req.headers.authorization);
-      check(match, 'invalid_client', 'Invalid client authentication.', 401);
-      const decoded = Buffer.from(match[1], 'base64').toString('utf8'),
-        colon = decoded.indexOf(':');
-      check(colon >= 0, 'invalid_client', 'Invalid client authentication.', 401);
-      let basicId: string;
-      try {
-        basicId = decodeURIComponent(decoded.slice(0, colon).replaceAll('+', ' '));
-        secret = decodeURIComponent(decoded.slice(colon + 1).replaceAll('+', ' '));
-      } catch {
-        throw new OAuthFault('invalid_client', 'Invalid client authentication.', 401);
-      }
-      check(!id || id === basicId, 'invalid_client', 'Client ID mismatch.', 401);
-      id = basicId;
-      method = 'client_secret_basic';
-    }
-    const client = this.client(id);
     check(
-      client.auth_method === method &&
-        (method === 'none' || (secret && client.secret_hash && equalHash(secret, client.secret_hash))),
+      !req.headers.authorization && !params.has('client_secret'),
       'invalid_client',
-      'Invalid client authentication.',
+      'Only public clients are supported.',
       401,
     );
-    return client;
+    return this.client(params.get('client_id'));
   }
   private findToken(value: string | null): GrantToken | undefined {
     if (!value || value.length > 512) return undefined;

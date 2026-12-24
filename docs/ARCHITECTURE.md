@@ -40,23 +40,25 @@ and appears in the MCP path. Only key hashes are stored;
 line. Removing an agent from `.env` revokes
 its pairings and sessions.
 
-With `BANANABROWSE_OAUTH_ENABLED=true`, clients may dynamically register via
-`/oauth/register` and authenticate at `/mcp` using authorization-code OAuth with
-PKCE S256. Public registration has no browser authority. The authorization page
-requires an extension pairing code and local approval before issuing a code.
-OAuth client names and websites are self-reported, explicitly flagged in the
-approval UI. Discovery, endpoints and token lifetimes are documented in the
-[service guide](../bananabrowse-mcp/README.md#oauth-with-dynamic-client-registration).
+With `BANANABROWSE_OAUTH_ENABLED=true`, public clients authenticate at `/mcp`
+using authorization-code OAuth with PKCE S256. A client's `client_id` is the
+HTTPS URL of its client ID metadata document (CIMD); the server fetches it from
+public addresses only and accepts only the redirect URIs it lists. The
+authorization page requires an extension pairing code and local approval before
+issuing a code. The approval shows the metadata host as the client's website,
+its self-reported name and where access will be returned. Discovery, endpoints
+and token lifetimes are documented in the
+[service guide](../bananabrowse-mcp/README.md#oauth-with-client-id-metadata-documents).
 
-A DCR registration is not an agent identity. First authorization creates an
+A client ID is not an agent identity. First authorization creates an
 `oauth-<random>` identity; reauthorization of that client through an already-paired
-browser reuses its identity after approval. Independent users of a shared DCR
-registration have separate identities. Each identity can pair multiple browsers
+browser reuses its identity after approval. Independent users of the same
+client have separate identities. Each identity can pair multiple browsers
 via `pair_browser`; tokens cover that identity's pairings, not one browser.
 Removing one pairing preserves its other browsers; removing the last revokes
-the identity and its codes, grants and tokens. OAuth clients, identities and
-hashed credentials persist in additive schema-6 tables. API keys are never
-issued to dynamically created identities.
+the identity and its codes, grants and tokens. Cached client metadata,
+identities and hashed credentials persist in additive schema-6 tables. API keys
+are never issued to OAuth identities.
 
 **Browsers** self-register. Anyone who can reach the server can register a
 browser (rate-limited); a registered browser has no authority until paired.
@@ -84,7 +86,7 @@ One server per extension install. Changing the server domain wipes the identity
    8-character code (`K7MP-4QTX`, 40 bits, 5-minute expiry, single use).
 2. The user gives the code to their agent, which calls `pair_browser({code})`.
 3. The window shows the agent name and homepage (operator-configured for API-key
-   agents, explicitly marked as self-reported for OAuth clients):
+   agents; for OAuth clients, the metadata host with a self-reported name):
    "Atlas (atlas.example) wants to use Bob's Firefox on Mac". **Approve** /
    **Decline**.
 4. The pairing persists until revoked in the window (Settings → Paired agents)

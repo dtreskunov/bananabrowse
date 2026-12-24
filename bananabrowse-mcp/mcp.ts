@@ -551,7 +551,14 @@ export async function callTool(
     if (requiresElicitation(name, args)) requireValue(elicit, 'ELICITATION_UNSUPPORTED');
     let result: Wire | undefined;
     if (name === 'pair_browser')
-      result = await hub.pairBrowser(agent.id, args.code, (args.timeout_seconds ?? 300) * 1000, signal, false, elicit);
+      result = await hub.pairBrowser(
+        agent.id,
+        args.code,
+        (args.timeout_seconds ?? 300) * 1000,
+        signal,
+        undefined,
+        elicit,
+      );
     else if (name === 'list_browsers') result = hub.listBrowsers(agent.id);
     else if (name === 'unpair_browser') result = hub.unpairBrowser(agent.id, args.browser_id);
     else if (name === 'request_session') result = await hub.requestSession(agent.id, args, signal, elicit);

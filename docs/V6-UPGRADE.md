@@ -6,6 +6,29 @@ Browsers register again and agents pair again.
 These notes cover DomAgent 6.x and the move to BananaBrowse 1.0. The DomAgent
 sections use today's BananaBrowse names for settings and files.
 
+## OAuth client ID metadata documents
+
+**Intentional trust-model change:** OAuth clients are identified only by
+[Client ID Metadata Documents](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)
+(CIMD). Dynamic client registration (`/oauth/register`) and confidential
+clients (client secrets) are removed with no fallback. The `client_id` is the
+HTTPS URL of the client's metadata document, so the consent page and extension
+can show the host that published the client's identity and redirect URIs.
+
+- **Detect:** authorization-server metadata advertises
+  `client_id_metadata_document_supported` and no `registration_endpoint`.
+  Clients that cannot use CIMD see "BananaBrowse can't verify this app".
+- **Upgrade:** install the matching service and extension together. On first
+  start the service deletes stored dynamic registrations with their OAuth
+  identities, pairings, sessions, grants and tokens; API-key agents and browser
+  registrations are untouched. Users reconnect from a CIMD-capable client and
+  approve its pairing again.
+- **Verify:** connect a CIMD client, check that the extension shows its
+  metadata host and where access will be sent, and that a request with a
+  non-URL `client_id` is refused.
+- **Rollback:** restore the prior service and extension builds. Removed
+  dynamic registrations do not return; clients register and pair again.
+
 ## MCP elicitation prompts
 
 **Intentional trust-model change:** with extension 0.9.0.7 and the matching

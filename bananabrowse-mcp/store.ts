@@ -104,6 +104,11 @@ export function initializeSchema(db: DatabaseSync): void {
   `);
 }
 
+/** OAuth agents show the origin hosting their client metadata document as their verified website. */
+function oauthIdentity(id: string, clientId: string, name: string): Agent {
+  return { id, name, url: new URL(clientId).origin, key_hash: null };
+}
+
 export class Store {
   now: () => number;
   db: DatabaseSync;
@@ -122,6 +127,12 @@ export class Store {
       if (!tables.length && version === 0) initializeSchema(this.db);
       // Clean break: older layouts are never upgraded in place.
       else requireValue(version === SCHEMA_VERSION, 'SCHEMA_VERSION_UNSUPPORTED');
+      // Dynamic client registration was removed: drop its clients with their identities and pairings.
+      if (this.db.prepare("SELECT 1 FROM pragma_table_info('oauth_clients') WHERE name='secret_hash'").get())
+        this.transaction(() => {
+          this.db.exec(`DELETE FROM pairings WHERE agent_id IN (SELECT id FROM oauth_agents);
+            DELETE FROM oauth_agents; DROP TABLE oauth_clients;`);
+        });
       // Additive OAuth tables preserve existing v6 browsers, pairings and sessions.
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS session_requests (
@@ -131,8 +142,7 @@ export class Store {
           PRIMARY KEY(agent_id, request_hash),
           FOREIGN KEY(agent_id, browser_id) REFERENCES pairings(agent_id, browser_id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS oauth_clients (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT, redirect_uris TEXT NOT NULL,
-          auth_method TEXT NOT NULL, secret_hash TEXT, created_at INTEGER NOT NULL);
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, fetched_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS oauth_agents (
           id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS oauth_grants (
@@ -340,12 +350,10 @@ export class Store {
     }
   }
   oauthAgents(): Agent[] {
-    return this.db
-      .prepare(
-        `SELECT a.id,c.name,c.url,NULL AS key_hash FROM oauth_agents a
-           JOIN oauth_clients c ON c.id=a.client_id`,
-      )
-      .all() as unknown as Agent[];
+    const rows = this.db
+      .prepare('SELECT a.id,c.id AS client_id,c.name FROM oauth_agents a JOIN oauth_clients c ON c.id=a.client_id')
+      .all() as { id: string; client_id: string; name: string }[];
+    return rows.map((row) => oauthIdentity(row.id, row.client_id, row.name));
   }
   oauthAgent(clientId: string, browserId: string): Agent {
     const existing = this.db
@@ -354,7 +362,7 @@ export class Store {
            WHERE a.client_id=? AND p.browser_id=? ORDER BY p.created_at,a.id LIMIT 1`,
       )
       .get(clientId, browserId);
-    const client = this.db.prepare('SELECT name,url FROM oauth_clients WHERE id=?').get(clientId);
+    const client = this.db.prepare('SELECT name FROM oauth_clients WHERE id=?').get(clientId);
     requireValue(client, 'NOT_AUTHORIZED', 401);
     const id = existing ? String(existing.id) : `oauth-${randomBytes(12).toString('hex')}`;
     if (!existing) {
@@ -365,7 +373,7 @@ export class Store {
       );
       this.db.prepare('INSERT INTO oauth_agents(id,client_id) VALUES(?,?)').run(id, clientId);
     }
-    return { id, name: String(client.name), url: client.url === null ? null : String(client.url), key_hash: null };
+    return oauthIdentity(id, clientId, String(client.name));
   }
 
   createSession({

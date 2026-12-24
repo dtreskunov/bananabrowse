@@ -84,7 +84,7 @@ export interface Snapshot {
     code: string;
     state: string;
     expires_at: number | null;
-    proposal: { request_id: string; agent: Agent } | null;
+    proposal: { request_id: string; agent: Agent; redirect_uri?: string } | null;
   } | null;
   handoffs: HandoffView[];
   closures: ClosureView[];
@@ -153,6 +153,15 @@ export function splitUrl(value: string): { origin: string; rest: string } {
 export function hostOf(value: string | null | undefined): string {
   if (!value) return '';
   return URL.parse(value)?.host ?? value;
+}
+
+/** Where an OAuth authorization returns access: a website host or an app on this computer. */
+export function redirectTarget(value: string): string {
+  const url = URL.parse(value);
+  if (!url) return value;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    ? `an app on this computer (${url.host})`
+    : url.host;
 }
 
 export function countdown(expiresAt: number | null, now: number): string {

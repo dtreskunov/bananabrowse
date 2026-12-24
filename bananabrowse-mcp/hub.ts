@@ -784,13 +784,13 @@ export class Hub {
       return;
     }
   }
-  async authorizeOAuth(clientId: string, code: unknown, signal: AbortSignal): Promise<Agent> {
+  async authorizeOAuth(clientId: string, code: unknown, redirectUri: string, signal: AbortSignal): Promise<Agent> {
     const entry = this.codes.get(this.codeHash(code));
     requireValue(entry && entry.expires > this.now(), 'PAIRING_UNAVAILABLE', 404);
     const agent = this.store.oauthAgent(clientId, entry.browser_id);
     this.agents.set(agent.id, this.agents.get(agent.id) || agent);
     try {
-      await this.pairBrowser(agent.id, code, PAIRING_CODE_MS, signal, true);
+      await this.pairBrowser(agent.id, code, PAIRING_CODE_MS, signal, redirectUri);
       return this.agents.get(agent.id)!;
     } finally {
       const waiting = [...this.codes.values()].some(
@@ -807,7 +807,8 @@ export class Hub {
     code: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
-    requireApproval = false,
+    // OAuth bootstrap: always asks locally and shows where access will be returned.
+    oauthRedirect?: string,
     elicit?: Elicit,
   ): Promise<Wire> {
     this.rates.take(`pair:${agentId}`, 20);
@@ -815,7 +816,7 @@ export class Hub {
     const key = this.codeHash(code),
       entry = this.codes.get(key);
     requireValue(entry && entry.expires > this.now(), 'PAIRING_UNAVAILABLE', 404);
-    if (!requireApproval && this.store.paired(agentId, entry.browser_id)) {
+    if (oauthRedirect === undefined && this.store.paired(agentId, entry.browser_id)) {
       const browser = this.store.browser(entry.browser_id)!;
       return { browser_id: browser.id, name: browser.name, paired: true };
     }
@@ -870,6 +871,7 @@ export class Hub {
         type: 'pairing.proposal',
         request_id: entry.proposal.request_id,
         agent: this.agent(agentId),
+        ...(oauthRedirect ? { redirect_uri: oauthRedirect } : {}),
         expires_at: entry.expires,
       });
     }

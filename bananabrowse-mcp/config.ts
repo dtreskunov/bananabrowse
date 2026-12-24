@@ -20,6 +20,7 @@ export interface Config {
   agents: Map<string, Agent>;
   pairingSecret: string | null;
   oauthEnabled?: boolean;
+  fetchClientMetadata?: (url: URL) => Promise<unknown>;
   now?: () => number;
 }
 

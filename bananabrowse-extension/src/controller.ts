@@ -112,7 +112,7 @@ interface Pairing {
   code: string;
   state: string;
   expires_at: number | null;
-  proposal: { request_id: string; agent: Agent } | null;
+  proposal: { request_id: string; agent: Agent; redirect_uri?: string } | null;
 }
 interface StorageArea {
   get(keys: string | string[]): Promise<Wire>;
@@ -1270,6 +1270,11 @@ export class Controller {
         url: message.agent.url || null,
         ...(message.agent.oauth_client === true ? { oauth_client: true } : {}),
       },
+      ...(typeof message.redirect_uri === 'string' &&
+      message.redirect_uri.length <= 2048 &&
+      URL.canParse(message.redirect_uri)
+        ? { redirect_uri: message.redirect_uri }
+        : {}),
     };
     this.notify(
       'bananabrowse-pairing',

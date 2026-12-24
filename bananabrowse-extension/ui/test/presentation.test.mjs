@@ -6,6 +6,7 @@ const {
   agentRows,
   splitUrl,
   hostOf,
+  redirectTarget,
   countdown,
   tabStatus,
   sessionSummary,
@@ -98,6 +99,9 @@ test('URLs emphasize the host and fall back safely', () => {
   assert.deepEqual(splitUrl('not a url'), { origin: 'not a url', rest: '' });
   assert.equal(hostOf('https://da.example:8443/x'), 'da.example:8443');
   assert.equal(hostOf(null), '');
+  assert.equal(redirectTarget('https://client.test/callback'), 'client.test');
+  assert.equal(redirectTarget('http://127.0.0.1:33418/cb'), 'an app on this computer (127.0.0.1:33418)');
+  assert.equal(redirectTarget('http://[::1]:8080/cb'), 'an app on this computer ([::1]:8080)');
 });
 
 test('countdown, tab status, session summaries and labels are compact', () => {

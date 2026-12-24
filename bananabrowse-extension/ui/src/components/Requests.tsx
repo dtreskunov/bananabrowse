@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { act, busy, controller, requestSitePermission } from '../runtime';
-import { hostOf, splitUrl } from '../presentation';
+import { hostOf, redirectTarget, splitUrl } from '../presentation';
 import type { ClosureView, HandoffView, RequestView, SessionView, Snapshot } from '../presentation';
 import { Dot, Actions } from './Primitives';
 import './Requests.css';
@@ -27,8 +27,9 @@ export function Requests({ snapshot }: { snapshot: Snapshot }) {
           {proposal.agent.url && <p class="muted">{hostOf(proposal.agent.url)}</p>}
           {proposal.agent.oauth_client && (
             <p>
-              This is an OAuth client. Its name and website are self-reported, not verified by the operator. Approve
-              only if you just started connecting this client.
+              {hostOf(proposal.agent.url)} publishes this app's identity; its name is self-reported by that site.
+              {proposal.redirect_uri && <> Access will be sent to {redirectTarget(proposal.redirect_uri)}.</>} Approve
+              only if you just started connecting this app.
             </p>
           )}
           <p>{proposal.agent.name} will be able to ask to open browser sessions here. You approve each one.</p>

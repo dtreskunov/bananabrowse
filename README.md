@@ -83,34 +83,37 @@ New agent activity clears staleness. Idle cleanup never closes tabs.
 
 ## Agent setup
 
-Agents can use an operator-issued API key or, when enabled, OAuth with dynamic
-client registration (DCR). Both use the same local pairing and session approvals.
+Agents can use an operator-issued API key or, when enabled, OAuth with a
+client ID metadata document (CIMD). Both use the same local pairing and session
+approvals.
 
-### OAuth with DCR
+### OAuth
 
 The operator sets `BANANABROWSE_OAUTH_ENABLED=true` and restarts the service.
-Configure an OAuth-capable MCP client with **`https://<server>/mcp`**, without an
-API key or pre-registered client credentials. The client discovers the server,
-registers itself and opens a BananaBrowse authorization page:
+Configure an MCP client that supports client ID metadata documents with
+**`https://<server>/mcp`**, without an API key or pre-registered client
+credentials. The client identifies itself by the HTTPS URL of its metadata
+document and opens a BananaBrowse authorization page:
 
 1. Open the BananaBrowse extension window and click **Pair an agent**.
 2. Enter its code on the authorization page and click **Connect**.
 3. Return to the extension and **Approve** the OAuth client's request.
 
-Client names and websites are self-reported, so approve only a connection you
-started. Registration alone grants no browser access. Each session still needs
-your approval.
+The extension shows the website that published the client's metadata and
+where access will be sent. The client's name is self-reported by that website,
+so approve only a connection you started. Each session still needs your
+approval.
 
 **One OAuth identity can use multiple browser registrations.** After connecting,
 give the agent a pairing code from another browser and approve its `pair_browser`
 request there. It keeps the same identity and can open separate sessions in both.
 Unpairing one browser leaves the others connected; removing the last pairing
-revokes the identity's OAuth tokens. Reauthorizing the same registered client
-through an already-paired browser reuses that identity, with another approval.
-Unrelated users of a shared client registration do not automatically share an
-identity or browser access.
+revokes the identity's OAuth tokens. Reauthorizing the same client through an
+already-paired browser reuses that identity, with another approval. Unrelated
+users of the same client do not automatically share an identity or browser
+access.
 
-See [OAuth configuration and token lifecycle](bananabrowse-mcp/README.md#oauth-with-dynamic-client-registration).
+See [OAuth configuration and token lifecycle](bananabrowse-mcp/README.md#oauth-with-client-id-metadata-documents).
 
 ### API keys
 
@@ -229,8 +232,8 @@ Firefox 153+ native API requirement and full RDP/restart gate.
   key-bound refresh token yields 10-minute access tokens for the WebSocket.
   Registration alone grants nothing.
 - Pairing requires a code shown in the browser plus explicit MCP form acceptance of the
-  agent. API-key agent names are operator-configured; OAuth client names and
-  websites are self-reported and marked accordingly. Every new session needs
+  agent. API-key agent names are operator-configured; OAuth clients show the
+  website hosting their metadata document and a self-reported name. Every new session needs
   another MCP approval; OAuth bootstrap and browser OS permissions stay local.
 - Agents only ever see their own browsers, sessions and tabs. Unknown and
   foreign IDs both return `NOT_FOUND`.

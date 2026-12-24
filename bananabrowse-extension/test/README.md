@@ -9,19 +9,21 @@ npm --prefix bananabrowse-mcp run build
 npm --prefix bananabrowse-mcp run check
 ```
 
-Use Podman with the pinned Playwright 1.65.2 image to test actual browsers, even
-when no browser is installed on the host. Keep `@playwright/test` and the image
-version matched. This image includes Chromium 159 and Firefox 159; pin its
-verified digest as well as its tag. From the repository root, after building:
+Run real-browser tests only in the pinned Playwright 1.65.2 image with Podman.
+Don't run `playwright test` directly or install Playwright browsers on the host:
+host browsers miss system libraries and drift from the pinned versions. The image
+includes Chromium 159 and Firefox 159. Pull it once, then build and run the suite
+from the repository root:
 
 ```sh
-podman run --rm --pull=never --network=none --userns=keep-id --shm-size=512m \
-  --cpus=1 --memory=2g --pids-limit=256 \
-  -v "$PWD:/work:rw" -w /work/bananabrowse-mcp \
-  mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 \
-  node node_modules/@playwright/test/cli.js test \
-  --workers=1 --config ../bananabrowse-extension/playwright.config.cjs
+podman pull mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
+npm run test:browser                 # builds, then runs the suite in the container
+npm run test:browser -- app-window   # optional Playwright arguments, e.g. a spec filter
 ```
+
+[`scripts/test-browser.mjs`](../../scripts/test-browser.mjs) pins the image by tag
+and verified digest and runs it without network access. Keep its tag matched with
+`@playwright/test` in `bananabrowse-mcp/package.json`.
 
 ## Firefox extension qualification
 
@@ -33,9 +35,10 @@ suite with a Mozilla Firefox 153+ release whose `SHA256SUMS` signature you have
 verified, mounted read-only:
 
 ```sh
-podman run ... -v /path/to/firefox:/opt/firefox:ro \
-  -e BANANABROWSE_FIREFOX_BINARY=/opt/firefox/firefox ... (same command as above)
+BANANABROWSE_FIREFOX_BINARY=/path/to/firefox/firefox npm run test:browser
 ```
+
+The script mounts that directory read-only into the container.
 
 Page-helper/DOM tests alone do not satisfy this gate. Record the image digest,
 the browser version and how it was verified in the release evidence.

@@ -12,7 +12,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run format:check && npm run lint && npm --prefix bananabrowse-mcp run check",
-    "test": "npm --prefix bananabrowse-mcp test"
+    "test": "npm --prefix bananabrowse-mcp test",
+    "test:browser": "npm --prefix bananabrowse-mcp run test:browser"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

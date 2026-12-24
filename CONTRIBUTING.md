@@ -290,8 +290,10 @@ Formatting and linting match nanoclaw-v2 and are configured at the repository ro
 ## Testing Your Changes
 
 From the repository root, run `npm test`, `npm run build`, and `npm run check`.
-For real-browser tests, follow [the browser test guide](bananabrowse-extension/test/README.md):
-Chrome and native Firefox run the full window, pairing and session flows.
+For real-browser tests, run `npm run test:browser`, which uses the pinned
+Playwright container, never host browsers; see
+[the browser test guide](bananabrowse-extension/test/README.md). Chrome and
+native Firefox run the full window, pairing and session flows.
 
 Before deployment, also verify TLS, optional-host permission prompts,
 protected navigation/subresources and restart behavior. MCP clients use

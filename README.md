@@ -202,9 +202,9 @@ npm --prefix bananabrowse-mcp run build      # dist/chrome and dist/firefox
 npm --prefix bananabrowse-mcp run check      # JavaScript syntax
 ```
 
-Real-browser tests can run with Podman using
-`mcr.microsoft.com/playwright:v1.65.2-noble`, which includes Chromium and Firefox 159;
-no host browser installation is needed. Release qualification includes actual
+Run real-browser tests with `npm run test:browser`, which uses Podman and the
+pinned `mcr.microsoft.com/playwright:v1.65.2-noble` image (Chromium and
+Firefox 159). Don't install or use host browsers. Release qualification includes actual
 Chromium and Firefox extension tests, not only page-helper tests. See
 [the test policy](bananabrowse-extension/test/README.md) for the pinned digest,
 Firefox 153+ native API requirement and full RDP/restart gate.

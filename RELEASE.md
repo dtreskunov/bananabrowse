@@ -87,7 +87,7 @@ Firefox 162.0 (signature-verified `SHA256SUMS`, mounted read-only) for the
 native Firefox extension, `userScripts.execute` and full-restart case.
 
 Before tagging, run the unit/MCP tests, build both extensions, run the
-real-browser extension suite (Chromium and Firefox 153+ over native RDP) and `npm run check` (formatting, lint,
+real-browser extension suite (`npm run test:browser`; Chromium and Firefox 153+ over native RDP) and `npm run check` (formatting, lint,
 typecheck and syntax check), then commit
 and tag the exact tested revision. Package only the built extension directories
 and `git archive` source; never include runtime state, credentials, browser test

@@ -15,7 +15,7 @@
         "test": "node --import tsx --test --test-concurrency=1 test/*.test.js ../bananabrowse-extension/test/*.test.js && npm --prefix ../bananabrowse-extension/ui test",
         "build:service": "tsc -p .",
         "build": "npm run build:service && node ../scripts/build-extensions.mjs",
-        "test:browser": "npm run build:service && playwright test --config ../bananabrowse-extension/playwright.config.cjs",
+        "test:browser": "npm run build && node ../scripts/test-browser.mjs",
         "check": "node ../scripts/check.mjs"
     },
     "files": [

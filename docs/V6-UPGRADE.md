@@ -16,10 +16,9 @@ approving browser is paired only when the client redeems the authorization
 code. Approval cards and the authorization page now say the app's name is
 unverified.
 
-- **Upgrade:** install the matching service and extension together. Older
-  extensions cannot complete OAuth authorization (it fails as declined); existing
-  pairings and tokens are unaffected. Authorization codes issued before the
-  upgrade are discarded (they last two minutes); clients authorize again.
+- **Upgrade:** install the matching service and extension together.
+  Authorization codes issued before the upgrade are discarded (they last two
+  minutes); clients authorize again.
 - **Verify:** authorize a client in the browser that runs the extension and
   approve it; a pairing code entered on another device shows a blocked card that
   can only be declined.

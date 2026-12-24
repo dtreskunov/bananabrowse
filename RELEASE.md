@@ -6,7 +6,7 @@ This document describes how to cut a versioned release of BananaBrowse and what 
 
 The fork publishes tested betas manually: compiled Chrome and Firefox ZIPs, a
 tracked-source service ZIP and `SHA256SUMS`. The service, packages, tags and
-asset filenames use one semver version (now `1.0.0-beta.8`). Browser manifests
+asset filenames use one semver version (now `1.0.0-beta.9`). Browser manifests
 only accept up to four integers, so they carry a numeric `version` that sorts
 below the final release. Chrome also carries the semver in `version_name`;
 Firefox rejects that key and shows the package version in the app window:
@@ -85,6 +85,20 @@ image (`sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5`
 Chromium and Playwright Firefox for page-helper suites, and official Mozilla
 Firefox 162.0 (signature-verified `SHA256SUMS`, mounted read-only) for the
 native Firefox extension, `userScripts.execute` and full-restart case.
+
+BananaBrowse 1.0.0-beta.9 (extension 0.9.0.9) makes OAuth the only agent
+authentication: clients identify with a client ID metadata document (dynamic
+client registration and API keys are removed, along with their identities,
+pairings and tokens), approval must happen in the browser where the
+authorization page is open (proved by a page cookie, so a relayed pairing code
+is refused), and the agent is paired only when its authorization code is
+redeemed. Agent names are shown as unverified. The extension adds the
+`cookies` permission. Upgrade the service and extension together, then
+reconnect agents; see [the upgrade notes](docs/V6-UPGRADE.md).
+Qualified with 173 unit/MCP/extension and 5 UI tests, `npm run check`, both
+extension builds and all 27 real-browser cases in the same pinned Playwright
+image, with official Mozilla Firefox 162.0.2 (signature-verified `SHA256SUMS`,
+mounted read-only) for the native Firefox extension and full-restart case.
 
 Before tagging, run the unit/MCP tests, build both extensions, run the
 real-browser extension suite (`npm run test:browser`; Chromium and Firefox 153+ over native RDP) and `npm run check` (formatting, lint,

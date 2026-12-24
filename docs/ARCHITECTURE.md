@@ -1,6 +1,6 @@
 # BananaBrowse architecture
 
-Status: implemented in BananaBrowse 1.0.0-beta.8 (wire v6, DB schema 6),
+Status: implemented in BananaBrowse 1.0.0-beta.9 (wire v6, DB schema 6),
 2026-11-18; the design dates from DomAgent 6.0, 2026-10-14. Clean break from v5: no DB migration, browsers
 re-register and agents re-pair.
 

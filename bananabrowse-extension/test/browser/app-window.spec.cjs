@@ -1,6 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createRequire } = require('node:module');
+const { pathToFileURL } = require('node:url');
 const { startService, description, root } = require('./v6-fixture.cjs');
 const { exerciseActions } = require('./action-fixtures.cjs');
 const localRequire = createRequire(path.join(root, 'bananabrowse-mcp/package.json'));
@@ -63,17 +64,14 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
     await expect(app.getByText(/Expires in/)).toBeVisible();
     const code = (await app.locator('output.code').textContent()).trim();
     expect(code).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-    const agent = await service.mcp();
-    const pairing = agent.call('pair_browser', { code });
-    const pairingPrompt = await agent.nextPrompt();
-    expect(pairingPrompt.message).toContain("Bob's Chrome");
-    await expect(app.getByRole('heading', { name: 'Pair with Atlas?' })).toHaveCount(0);
-    pairingPrompt.respond({ action: 'accept', content: {} });
-    const paired = await pairing;
-    expect(paired).toMatchObject({ name: "Bob's Chrome", paired: true });
-    expect(await agent.call('list_browsers')).toEqual([
-      expect.objectContaining({ browser_id: paired.browser_id, online: true }),
-    ]);
+    const connecting = service.authorize(code);
+    await expect(app.getByRole('heading', { name: 'Pair with Atlas?' })).toBeVisible();
+    await expect(app.getByText("atlas.example publishes this app's identity")).toBeVisible();
+    await expect(app.getByText('Access will be sent to atlas.example.')).toBeVisible();
+    await app.getByRole('button', { name: 'Approve' }).click();
+    const agent = await connecting;
+    const [paired] = await agent.call('list_browsers');
+    expect(paired).toMatchObject({ name: "Bob's Chrome", online: true });
 
     const requested = agent.call('request_session', {
       browser_id: paired.browser_id,
@@ -99,7 +97,11 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
     const group = await worker.evaluate(() =>
       chrome.tabGroups.query({ title: 'Fixture task' }).then((groups) => groups[0]),
     );
-    expect(group.color).toBe('green');
+    const { agentColor } = await import(
+      pathToFileURL(path.join(root, 'bananabrowse-mcp/dist/shared/protocol.js')).href
+    );
+    const agentGroupColor = agentColor(service.store.oauthAgents()[0].id);
+    expect(group.color).toBe(agentGroupColor);
     expect(
       await worker.evaluate(
         (id) => chrome.tabs.query({ groupId: id }).then((tabs) => tabs.map((t) => t.active)),
@@ -199,7 +201,7 @@ test('v6 Chrome: app window setup, pairing, approved session, actions, handoff, 
     expect(await handoff).toEqual({ value: { state: 'completed', user_confirmed: true } });
     await expect
       .poll(() => worker.evaluate((id) => chrome.tabGroups.get(id).then((g) => g.color), group.id))
-      .toBe('green');
+      .toBe(agentGroupColor);
     await expect(app).toHaveTitle('BananaBrowse');
 
     // Identity details live in Settings; pairing another agent starts from there too.
@@ -387,10 +389,10 @@ test('v6 Chrome new browser run (simulated): group IDs change, the user confirms
     await expect(app.locator('.app')).toHaveAttribute('data-phase', 'online', { timeout: 15_000 });
     await app.getByRole('button', { name: 'Pair an agent' }).click();
     await expect(app.getByText(/Expires in/)).toBeVisible();
-    const agent = await service.mcp();
-    const pairing = agent.call('pair_browser', { code: (await app.locator('output.code').textContent()).trim() });
-    (await agent.nextPrompt()).respond({ action: 'accept', content: {} });
-    const paired = await pairing;
+    const connecting = service.authorize((await app.locator('output.code').textContent()).trim());
+    await app.getByRole('button', { name: 'Approve' }).click();
+    const agent = await connecting;
+    const [paired] = await agent.call('list_browsers');
     const requested = agent.call('request_session', {
       browser_id: paired.browser_id,
       purpose: 'Survive a restart',

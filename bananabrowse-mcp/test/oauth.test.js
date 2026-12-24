@@ -8,9 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { start, FakeExtension, AGENT_KEY, ORIGIN } from './helpers.js';
+import { start, FakeExtension, ORIGIN } from './helpers.js';
 import { hash, Store, initializeSchema } from '../store.js';
-import { loadConfig } from '../config.js';
 import { publicArtifact } from '../mcp.js';
 
 const REDIRECT = 'https://client.test/callback';
@@ -25,19 +24,6 @@ const postForm = (fixture, path, values, headers = {}) =>
     body: new URLSearchParams(values),
     redirect: 'manual',
   });
-async function startOAuth(options = {}) {
-  const documents = new Map();
-  const fetched = [];
-  const fixture = await start({
-    oauthEnabled: true,
-    fetchClientMetadata: async (url) => {
-      fetched.push(url.href);
-      return documents.get(url.href);
-    },
-    ...options,
-  });
-  return Object.assign(fixture, { documents, fetched });
-}
 function publish(fixture, extra = {}, clientId = CLIENT_ID) {
   fixture.documents.set(clientId, {
     client_id: clientId,
@@ -104,7 +90,6 @@ async function authorize(fixture, client, extension, { approved = true, code = '
     { Cookie: page.cookie, Origin: ORIGIN },
   );
   const proposal = await extension.next('pairing.proposal');
-  assert.equal(proposal.agent.oauth_client, true);
   assert.equal(proposal.agent.url, new URL(client.client_id).origin);
   assert.equal(proposal.redirect_uri, REDIRECT);
   extension.send({ type: 'pairing.decision', request_id: proposal.request_id, approved });
@@ -144,18 +129,8 @@ const mcpRequest = (fixture, key) =>
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
   });
 
-test('OAuth is opt-in; discovery challenges and API-key endpoints remain compatible', async (t) => {
-  assert.equal(loadConfig({ BANANABROWSE_ORIGIN: ORIGIN }).oauthEnabled, false);
-  assert.equal(loadConfig({ BANANABROWSE_ORIGIN: ORIGIN, BANANABROWSE_OAUTH_ENABLED: 'true' }).oauthEnabled, true);
-  assert.throws(
-    () => loadConfig({ BANANABROWSE_ORIGIN: ORIGIN, BANANABROWSE_OAUTH_ENABLED: 'yes' }),
-    /INVALID_OAUTH_CONFIG/,
-  );
-  const disabled = await start();
-  t.after(() => disabled.close());
-  assert.equal((await mcpRequest(disabled, AGENT_KEY)).status, 404);
-  assert.equal((await fetch(`${disabled.base}/.well-known/oauth-authorization-server`)).status, 404);
-  const fixture = await startOAuth();
+test('discovery challenges advertise OAuth with client ID metadata documents only', async (t) => {
+  const fixture = await start();
   t.after(() => fixture.close());
   const missing = await mcpRequest(fixture, '');
   assert.equal(missing.status, 401);
@@ -177,13 +152,19 @@ test('OAuth is opt-in; discovery challenges and API-key endpoints remain compati
     body: JSON.stringify({ redirect_uris: [REDIRECT] }),
   });
   assert.equal(registration.status, 404);
-  const legacy = await fixture.mcp();
-  assert.equal((await legacy.client.listTools()).tools.length, 32);
-  assert.equal((await mcpRequest(fixture, AGENT_KEY)).status, 401);
+  const agent = await fixture.mcp();
+  assert.equal((await agent.client.listTools()).tools.length, 32);
+  assert.equal((await mcpRequest(fixture, 'not-a-token')).status, 401);
+  const perAgentPath = await fetch(`${fixture.base}/mcp/atlas`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...auth(fixture.tokens.get('atlas')) },
+    body: '{}',
+  });
+  assert.equal(perAgentPath.status, 404);
 });
 
 test('authorization verifies the client metadata document before showing consent', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const cases = [
     ['not-a-url', null],
@@ -231,7 +212,7 @@ test('authorization verifies the client metadata document before showing consent
 });
 
 test('consent names the verified metadata host, the self-reported name and the redirect', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture, { client_name: 'BananaClaw' });
   const page = await authorizationPage(fixture, client);
@@ -249,7 +230,7 @@ test('consent names the verified metadata host, the self-reported name and the r
 });
 
 test('token and revocation endpoints accept only known public clients', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture);
   const extension = await extensionFor(fixture);
@@ -270,7 +251,7 @@ test('token and revocation endpoints accept only known public clients', async (t
 });
 
 test('authorization requires a listed redirect, PKCE, resource, CSRF and explicit extension consent', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture, { client_name: 'Client <script>alert(1)</script>' });
   const page = await authorizationPage(fixture, client);
@@ -311,14 +292,14 @@ test('authorization requires a listed redirect, PKCE, resource, CSRF and explici
 });
 
 test('one OAuth identity drives two browser registrations; unpairing one preserves the other', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture);
   const first = await extensionFor(fixture);
   const tokens = await tokensFor(fixture, client, first);
   assert.equal(tokens.expires_in, 600);
   assert.equal((await fetch(`${fixture.base}/mcp`, { headers: auth(tokens.access_token) })).status, 405);
-  const agent = await fixture.mcp(null, tokens.access_token);
+  const agent = await fixture.mcp(null, { token: tokens.access_token });
   const second = await extensionFor(fixture, 'Second browser');
   const code = await second.pairingCode('AB12-CD34');
   assert.equal(fixture.store.paired(tokens.agentId, second.browser_id), false);
@@ -361,7 +342,7 @@ test('one OAuth identity drives two browser registrations; unpairing one preserv
 });
 
 test('a shared client ID does not merge unrelated OAuth identities or their artifacts', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture);
   const first = await extensionFor(fixture);
@@ -369,7 +350,7 @@ test('a shared client ID does not merge unrelated OAuth identities or their arti
   const a = await tokensFor(fixture, client, first);
   const b = await tokensFor(fixture, client, second);
   assert.notEqual(a.agentId, b.agentId);
-  const agent = await fixture.mcp(null, a.access_token);
+  const agent = await fixture.mcp(null, { token: a.access_token });
   assert.deepEqual(
     (await agent.call('list_browsers')).map((row) => row.browser_id),
     [first.browser_id],
@@ -390,7 +371,7 @@ test('a shared client ID does not merge unrelated OAuth identities or their arti
 });
 
 test('codes bind client, redirect, PKCE and resource; replay revokes the issued grant', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const client = publish(fixture);
   const other = publish(fixture, {}, OTHER_CLIENT_ID);
@@ -418,7 +399,7 @@ test('codes bind client, redirect, PKCE and resource; replay revokes the issued 
 
 test('consent expires at five minutes, codes at two minutes, and grants at thirty days', async (t) => {
   let now = Date.now();
-  const fixture = await startOAuth({ now: () => now });
+  const fixture = await start({ now: () => now });
   t.after(() => fixture.close());
   const client = publish(fixture);
   const page = await authorizationPage(fixture, client);
@@ -450,7 +431,7 @@ test('consent expires at five minutes, codes at two minutes, and grants at thirt
 });
 
 test('OAuth rejects malformed, duplicate and oversized requests with protocol errors', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   const malformed = await fetch(`${fixture.base}/oauth/token`, {
     method: 'POST',
@@ -485,7 +466,7 @@ test('OAuth rejects malformed, duplicate and oversized requests with protocol er
 
 test('access tokens expire; refresh rotation detects replay and revocation is client-bound', async (t) => {
   let now = Date.now();
-  const fixture = await startOAuth({ now: () => now });
+  const fixture = await start({ now: () => now });
   t.after(() => fixture.close());
   const client = publish(fixture);
   const extension = await extensionFor(fixture);
@@ -526,14 +507,14 @@ test('OAuth state survives service restart and existing schema-6 databases are e
     initializeSchema(legacy);
     legacy.prepare('INSERT INTO metadata(key,value) VALUES(?,?)').run('legacy', 'preserved');
     legacy.close();
-    fixture = await startOAuth({ db });
+    fixture = await start({ db });
     assert.equal(fixture.store.db.prepare("SELECT value FROM metadata WHERE key='legacy'").get().value, 'preserved');
     const client = publish(fixture);
     const extension = await extensionFor(fixture);
     const tokens = await tokensFor(fixture, client, extension);
     await fixture.close();
-    fixture = await startOAuth({ db });
-    const agent = await fixture.mcp(null, tokens.access_token);
+    fixture = await start({ db });
+    const agent = await fixture.mcp(null, { token: tokens.access_token });
     assert.equal((await agent.call('list_browsers'))[0].browser_id, extension.browser_id);
     const refreshed = await postForm(fixture, '/oauth/token', {
       client_id: client.client_id,
@@ -557,7 +538,7 @@ test('dynamically registered clients are removed with their identities, pairings
   const db = join(directory, 'service.db');
   let fixture;
   try {
-    fixture = await startOAuth({ db });
+    fixture = await start({ db });
     const extension = await extensionFor(fixture);
     const tokens = await tokensFor(fixture, publish(fixture), extension);
     extension.close();
@@ -566,7 +547,7 @@ test('dynamically registered clients are removed with their identities, pairings
     const legacy = new DatabaseSync(db);
     legacy.exec('ALTER TABLE oauth_clients ADD COLUMN secret_hash TEXT');
     legacy.close();
-    fixture = await startOAuth({ db });
+    fixture = await start({ db });
     for (const table of ['oauth_clients', 'oauth_agents', 'oauth_grants', 'oauth_tokens'])
       assert.equal(fixture.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
     assert.equal(fixture.store.listPairings().length, 0);
@@ -583,7 +564,7 @@ test('dynamically registered clients are removed with their identities, pairings
 });
 
 test('SDK performs discovery, CIMD, PKCE authorization, token exchange and MCP initialization', async (t) => {
-  const fixture = await startOAuth();
+  const fixture = await start();
   t.after(() => fixture.close());
   publish(fixture, { client_name: 'SDK client' });
   let information, tokens, verifier, authorizationUrl;

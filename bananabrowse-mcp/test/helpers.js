@@ -18,36 +18,78 @@ import {
 export const ORIGIN = 'https://service.test';
 export const EXTENSION = 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 export const DESCRIPTION = 'Read the requested page details in this approved browser session.';
-export const AGENT_KEY = 'bb_atlas-test-key-0123456789abcdef';
-export const OTHER_KEY = 'bb_orion-test-key-0123456789abcdef';
-export const THIRD_KEY = 'bb_vega-test-key-0123456789abcdef0';
+const AGENT_NAMES = { atlas: 'Atlas', orion: 'Orion', vega: 'Vega' };
 export const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function start(options = {}) {
   const store = new Store(options.db || ':memory:', { now: options.now });
-  const agents = new Map([
-    ['atlas', { id: 'atlas', name: 'Atlas', url: 'https://atlas.example/', key_hash: hash(AGENT_KEY) }],
-    ['orion', { id: 'orion', name: 'Orion', url: null, key_hash: hash(OTHER_KEY) }],
-    ['vega', { id: 'vega', name: 'Vega', url: null, key_hash: hash(THIRD_KEY) }],
-  ]);
+  const documents = new Map();
+  const fetched = [];
   const config = {
     origin: ORIGIN,
     bind: '127.0.0.1',
     port: 0,
     protectedOrigins: [ORIGIN, 'https://control.test'],
-    agents,
+    fetchClientMetadata: async (url) => {
+      fetched.push(url.href);
+      return documents.get(url.href);
+    },
     ...options,
   };
   const app = createApp(store, config);
   const address = await app.listen();
   const base = `http://127.0.0.1:${address.port}`;
   const clients = [];
+  const extensions = [];
+  const tokens = new Map();
+  const now = config.now || Date.now;
+  /** Seeds an OAuth identity as if bootstrap had paired it with `browserId`; returns an access token. */
+  const identity = (agent, browserId) => {
+    const clientId = `https://${agent}.example/client.json`;
+    store.db
+      .prepare('INSERT OR IGNORE INTO oauth_clients(id,name,redirect_uris,fetched_at) VALUES(?,?,?,?)')
+      .run(clientId, AGENT_NAMES[agent] || agent, '[]', now());
+    store.db.prepare('INSERT OR IGNORE INTO oauth_agents(id,client_id) VALUES(?,?)').run(agent, clientId);
+    const before = store.browser(browserId).name;
+    const name = store.pair(agent, browserId);
+    app.hub.agents.set(agent, { id: agent, name: AGENT_NAMES[agent] || agent, url: `https://${agent}.example` });
+    const grant = crypto.randomUUID(),
+      access = `access-${crypto.randomUUID()}`;
+    store.db
+      .prepare('INSERT INTO oauth_grants(id,agent_id,expires_at) VALUES(?,?,?)')
+      .run(grant, agent, now() + 10 * 365 * 86_400_000);
+    store.db
+      .prepare("INSERT INTO oauth_tokens(hash,grant_id,kind,expires_at) VALUES(?,?,'access',?)")
+      .run(hash(access), grant, now() + 10 * 365 * 86_400_000);
+    const conn = app.hub.connections.get(browserId);
+    if (conn && name !== before) app.hub.send(conn, { type: 'browser', name });
+    if (conn) app.hub.pushAgents(conn);
+    tokens.set(agent, access);
+    return access;
+  };
   return {
     app,
     store,
     base,
     hub: app.hub,
-    async mcp(agent = 'atlas', key = AGENT_KEY, { elicitation = true } = {}) {
+    documents,
+    fetched,
+    identity,
+    tokens,
+    /**
+     * Connects as `agent`, reusing its credentials. `browser` pairs it with that browser; a new
+     * identity without one gets a separate home browser, so it can't reach the test's browsers.
+     */
+    async mcp(agent = 'atlas', { elicitation = true, token, browser } = {}) {
+      if (!token) {
+        if (!browser && !tokens.has(agent)) {
+          const home = new FakeExtension(base, { name: `${AGENT_NAMES[agent] || agent} home` });
+          await home.register();
+          extensions.push(home);
+          browser = home.browser_id;
+        }
+        token = browser ? identity(agent, browser) : tokens.get(agent);
+      }
       const prompts = [];
       let respond = async (request) => ({
         action: 'accept',
@@ -63,8 +105,8 @@ export async function start(options = {}) {
           return respond(request, extra);
         });
       await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${base}/mcp${agent ? `/${agent}` : ''}`), {
-          requestInit: { headers: { Authorization: `Bearer ${key}` } },
+        new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+          requestInit: { headers: { Authorization: `Bearer ${token}` } },
         }),
       );
       clients.push(client);
@@ -108,6 +150,7 @@ export async function start(options = {}) {
     },
     async close() {
       for (const client of clients) await client.close().catch(() => {});
+      for (const extension of extensions) extension.close();
       await app.close();
       store.close();
     },
@@ -307,8 +350,6 @@ export async function paired(fixture, options = {}) {
   await extension.register();
   await extension.connect();
   await extension.sync();
-  const agent = await fixture.mcp();
-  const code = await extension.pairingCode();
-  await agent.call('pair_browser', { code });
+  const agent = await fixture.mcp('atlas', { browser: extension.browser_id });
   return { extension, agent };
 }

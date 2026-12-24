@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { start, paired, DESCRIPTION, AGENT_KEY, OTHER_KEY } from './helpers.js';
+import { start, paired, DESCRIPTION } from './helpers.js';
 import { ArtifactStore } from '../artifacts.js';
 
 const auth = (key) => ({ Authorization: ['Bearer', key].join(' ') });
@@ -80,28 +80,27 @@ test('evaluate_script return_as artifact stores bytes for HTTP download and page
   assert.equal(stored.artifact.bytes, Buffer.byteLength(body));
   assert.equal(stored.artifact.sha256, sha(body));
   assert(stored.preview.startsWith('[{"id":0'));
-  assert.equal(stored.artifact.download_url, `https://service.test/mcp/atlas?artifact=${stored.artifact.artifact_id}`);
+  assert.equal(stored.artifact.download_url, `https://service.test/mcp?artifact=${stored.artifact.artifact_id}`);
 
-  const path = `/mcp/atlas?artifact=${stored.artifact.artifact_id}`;
-  const download = await fetch(`${fixture.base}${path}`, { headers: auth(AGENT_KEY) });
+  const other = await fixture.mcp('orion');
+  const atlasToken = fixture.tokens.get('atlas'),
+    orionToken = fixture.tokens.get('orion');
+  const path = `/mcp?artifact=${stored.artifact.artifact_id}`;
+  const download = await fetch(`${fixture.base}${path}`, { headers: auth(atlasToken) });
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('content-type'), 'application/json; charset=utf-8');
   assert.equal(download.headers.get('x-content-sha256'), stored.artifact.sha256);
   assert.equal(download.headers.get('content-disposition'), 'attachment; filename="rows.json"');
   assert.equal(await download.text(), body);
-  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'HEAD', headers: auth(AGENT_KEY) })).status, 200);
+  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'HEAD', headers: auth(atlasToken) })).status, 200);
   assert.equal((await fetch(`${fixture.base}${path}`)).status, 401);
-  assert.equal((await fetch(`${fixture.base}${path}`, { headers: auth(OTHER_KEY) })).status, 401);
-  assert.equal(
-    (await fetch(`${fixture.base}/mcp/orion?artifact=${stored.artifact.artifact_id}`, { headers: auth(OTHER_KEY) }))
-      .status,
-    404,
-  );
-  assert.equal((await fetch(`${fixture.base}${path}&x=1`, { headers: auth(AGENT_KEY) })).status, 400);
-  assert.equal((await fetch(`${fixture.base}/mcp/atlas?artifact=nope`, { headers: auth(AGENT_KEY) })).status, 400);
+  assert.equal((await fetch(`${fixture.base}${path}`, { headers: auth('not-a-token') })).status, 401);
+  assert.equal((await fetch(`${fixture.base}${path}`, { headers: auth(orionToken) })).status, 404);
+  assert.equal((await fetch(`${fixture.base}${path}&x=1`, { headers: auth(atlasToken) })).status, 400);
+  assert.equal((await fetch(`${fixture.base}/mcp?artifact=nope`, { headers: auth(atlasToken) })).status, 400);
   assert.equal((await fetch(`${fixture.base}/health?artifact=${stored.artifact.artifact_id}`)).status, 400);
-  assert.equal((await fetch(`${fixture.base}/mcp/atlas`, { headers: auth(AGENT_KEY) })).status, 405);
-  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'POST', headers: auth(AGENT_KEY) })).status, 405);
+  assert.equal((await fetch(`${fixture.base}/mcp`, { headers: auth(atlasToken) })).status, 405);
+  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'POST', headers: auth(atlasToken) })).status, 405);
 
   // Paged reads never split a UTF-8 sequence and reassemble exactly.
   let offset = 0,
@@ -130,7 +129,6 @@ test('evaluate_script return_as artifact stores bytes for HTTP download and page
     listed.map((item) => item.artifact_id).sort(),
     [stored.artifact.artifact_id, binary.artifact.artifact_id].sort(),
   );
-  const other = await fixture.mcp('orion', OTHER_KEY);
   assert.deepEqual(await other.call('list_artifacts'), []);
   await assert.rejects(other.call('read_artifact', { artifact_id: stored.artifact.artifact_id }), /NOT_FOUND/);
 
@@ -143,8 +141,8 @@ test('evaluate_script return_as artifact stores bytes for HTTP download and page
       typeof error.details.hint === 'string',
   );
 
-  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'DELETE', headers: auth(AGENT_KEY) })).status, 204);
-  assert.equal((await fetch(`${fixture.base}${path}`, { headers: auth(AGENT_KEY) })).status, 404);
+  assert.equal((await fetch(`${fixture.base}${path}`, { method: 'DELETE', headers: auth(atlasToken) })).status, 204);
+  assert.equal((await fetch(`${fixture.base}${path}`, { headers: auth(atlasToken) })).status, 404);
   extension.close();
 });
 

@@ -192,9 +192,8 @@ interface SessionRequest {
 export interface AgentInfo {
   id: string;
   name: string;
-  url: string | null;
+  url: string;
   color: string;
-  oauth_client?: boolean;
 }
 
 function waitFor<T = unknown>(
@@ -284,14 +283,10 @@ export class Hub {
     this.store = store;
     this.config = config;
     this.now = config.now || Date.now;
-    this.agents = new Map(config.agents);
     store.db
       .prepare('DELETE FROM oauth_agents WHERE NOT EXISTS (SELECT 1 FROM pairings WHERE agent_id=oauth_agents.id)')
       .run();
-    for (const agent of store.oauthAgents()) {
-      requireValue(!this.agents.has(agent.id), 'DUPLICATE_AGENT_ID');
-      this.agents.set(agent.id, agent);
-    }
+    this.agents = new Map(store.oauthAgents().map((agent) => [agent.id, agent]));
     store.pruneAgents([...this.agents.keys()]);
     this.artifacts = new ArtifactStore({ directory: config.artifacts ?? null, now: this.now });
     this.artifacts.prune([...this.agents.keys()]);
@@ -321,7 +316,6 @@ export class Hub {
         name: agent.name,
         url: agent.url,
         color: agentColor(agent.id),
-        ...(agent.key_hash === null ? { oauth_client: true } : {}),
       }
     );
   }
@@ -1697,7 +1691,7 @@ export class Hub {
   }
   reconcile(): void {
     const oauthIds = new Set(this.store.oauthAgents().map((agent) => agent.id));
-    for (const [id, agent] of this.agents) if (agent.key_hash === null && !oauthIds.has(id)) this.agents.delete(id);
+    for (const id of this.agents.keys()) if (!oauthIds.has(id)) this.agents.delete(id);
     for (const conn of [...this.connections.values()]) {
       if (!this.store.browser(conn.browser_id!)) {
         this.send(conn, { type: 'revoked' });

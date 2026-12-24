@@ -148,7 +148,6 @@ export const TAB_ID_SCHEMA = Object.freeze({
   description:
     'Tab ID from list_tabs, request_session or create_tab. IDs are scoped to your sessions; shape alone grants nothing.',
 });
-export const AGENT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 export const validShortId = (prefix: string, value: unknown): value is string =>
   typeof value === 'string' && new RegExp(`^${prefix}[0-9a-z]{1,12}$`).test(value);
 export const validTabId = (value: unknown): value is string => validShortId('t', value);

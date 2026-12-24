@@ -107,14 +107,12 @@ test('v6 native Firefox: app window, pairing, session, actions, user scripts, cl
     );
     await app('c.startPairing() || true');
     await poll('c.pairing?.state').toBe('waiting');
-    const agent = await service.mcp();
-    const pairing = agent.call('pair_browser', { code: await app('c.pairing.code') });
-    const pairingPrompt = await agent.nextPrompt();
-    expect(pairingPrompt.message).toContain("Bob's Firefox");
-    expect(await app('c.pairing?.proposal')).toBe(null);
-    pairingPrompt.respond({ action: 'accept', content: {} });
-    const paired = await pairing;
-    expect(paired).toMatchObject({ name: "Bob's Firefox", paired: true });
+    const connecting = service.authorize(await app('c.pairing.code'));
+    await poll('c.pairing?.proposal?.redirect_uri').toBe('https://atlas.example/callback');
+    await app('c.decidePairing(true) || true');
+    const agent = await connecting;
+    const [paired] = await agent.call('list_browsers');
+    expect(paired).toMatchObject({ name: "Bob's Firefox", online: true });
 
     const requested = agent.call('request_session', {
       browser_id: paired.browser_id,

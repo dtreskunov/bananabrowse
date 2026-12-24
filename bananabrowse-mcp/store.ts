@@ -106,7 +106,7 @@ export function initializeSchema(db: DatabaseSync): void {
 
 /** OAuth agents show the origin hosting their client metadata document as their verified website. */
 function oauthIdentity(id: string, clientId: string, name: string): Agent {
-  return { id, name, url: new URL(clientId).origin, key_hash: null };
+  return { id, name, url: new URL(clientId).origin };
 }
 
 export class Store {

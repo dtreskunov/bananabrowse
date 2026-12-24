@@ -6,6 +6,29 @@ Browsers register again and agents pair again.
 These notes cover DomAgent 6.x and the move to BananaBrowse 1.0. The DomAgent
 sections use today's BananaBrowse names for settings and files.
 
+## OAuth-only agent authentication
+
+**Intentional breaking change:** API keys are removed. Agents authenticate only
+with OAuth at `/mcp`, identified by client ID metadata documents (below). The
+`/mcp/<agent-id>` endpoint (including its `?artifact=` route), the
+`admin.js agent-key` command and the `BANANABROWSE_AGENT_*` and
+`BANANABROWSE_OAUTH_ENABLED` settings no longer exist; OAuth is always on.
+
+- **Detect:** `/mcp/<agent-id>` returns `404`, and agents only appear after an
+  OAuth authorization.
+- **Upgrade:** remove `BANANABROWSE_AGENT_*` and `BANANABROWSE_OAUTH_ENABLED`
+  from the service environment and install the matching service and extension.
+  On first start the service deletes former API-key agents' pairings, sessions
+  and artifacts. Point each agent's MCP client at `https://<server>/mcp`; the
+  first browser is paired during authorization, with approval in the extension.
+- **Lifecycle:** an OAuth identity exists only while it has a paired browser.
+  Unpairing, revoking or expiring its last browser revokes its tokens; the
+  agent must authorize again.
+- **Verify:** `/mcp/<agent-id>` returns `404`, and an OAuth client can connect,
+  list its browser and open a session.
+- **Rollback:** restore the prior service and extension builds and agent
+  entries. Deleted pairings do not return; API-key agents pair again.
+
 ## OAuth client ID metadata documents
 
 **Intentional trust-model change:** OAuth clients are identified only by
@@ -20,8 +43,8 @@ can show the host that published the client's identity and redirect URIs.
   Clients that cannot use CIMD see "BananaBrowse can't verify this app".
 - **Upgrade:** install the matching service and extension together. On first
   start the service deletes stored dynamic registrations with their OAuth
-  identities, pairings, sessions, grants and tokens; API-key agents and browser
-  registrations are untouched. Users reconnect from a CIMD-capable client and
+  identities, pairings, sessions, grants and tokens; browser registrations
+  are untouched. Users reconnect from a CIMD-capable client and
   approve its pairing again.
 - **Verify:** connect a CIMD client, check that the extension shows its
   metadata host and where access will be sent, and that a request with a
@@ -99,17 +122,15 @@ filled passwords.
 3. Remove `BANANABROWSE_OIDC_*` and `BANANABROWSE_OPERATOR_SECRET*`. Put any origins that
    must stay off-limits (for example a former identity provider) in
    `BANANABROWSE_PROTECTED_ORIGINS`.
-4. Add one `BANANABROWSE_AGENT_<ID>="Name|homepage|sha256:<hex>"` line per agent.
-   Generate new keys with `node bananabrowse-mcp/dist/bananabrowse-mcp/admin.js agent-key <id> "<Name>"`.
-   To keep a v5 client's existing credential, reuse its stored SHA-256 hash
-   (`clients.credential_hash` in the old DB) as the `sha256:` value, so no secret
-   changes hands.
+4. Connect each agent with OAuth (see
+   [OAuth-only agent authentication](#oauth-only-agent-authentication)). v5
+   client credentials do not carry over.
 5. Start v6 and check `/health` reports `protocol_version: 6`.
 
 ## Agents
 
-- Endpoint changes from `/mcp/t_<tenant>` to `/mcp/<agent-id>`. Update the MCP
-  client URL and any credential-injection path rules.
+- Endpoint changes from `/mcp/t_<tenant>` to `/mcp` with OAuth. Update the MCP
+  client URL and remove any credential-injection path rules.
 - Tools changed: `adopt_browser` → `pair_browser`; `list_browser_workspaces` →
   `list_browsers` and `list_sessions`; `wait_for_workspace` → `request_session`
   (fails fast when offline); `list_workspace_tabs` → `list_tabs`;
@@ -136,9 +157,8 @@ order.
 - **Artifacts.** `evaluate_script` accepts `return_as: "artifact"` (plus
   `artifact_name`, `artifact_mime`, `artifact_encoding`) and returns a handle
   instead of the data. New tools `list_artifacts` and `read_artifact`; new route
-  `GET|HEAD|DELETE /mcp/<agent-id>?artifact=<id>` with the MCP bearer key. It
-  shares the MCP path, so credential injectors that match `/mcp/<agent-id>`
-  exactly need no change. Artifacts need extension 6.1.0; older
+  `GET|HEAD|DELETE /mcp?artifact=<id>` with the MCP access token. It shares the
+  MCP path, so credential injectors that match `/mcp` exactly need no change. Artifacts need extension 6.1.0; older
   extensions answer `CAPABILITY_UNAVAILABLE` with `required_extension_version`.
 - **Storage.** Artifacts live in `BANANABROWSE_ARTIFACTS_DIR` (default
   `<dir of BANANABROWSE_DB>/artifacts`). Under systemd hardening the directory must

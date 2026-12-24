@@ -295,7 +295,7 @@ Chrome and native Firefox run the full window, pairing and session flows.
 
 Before deployment, also verify TLS, optional-host permission prompts,
 protected navigation/subresources and restart behavior. MCP clients use
-Streamable HTTP at `https://<server>/mcp/<agent-id>` with a bearer API key.
+Streamable HTTP at `https://<server>/mcp` with OAuth.
 
 ---
 

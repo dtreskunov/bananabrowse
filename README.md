@@ -83,17 +83,13 @@ New agent activity clears staleness. Idle cleanup never closes tabs.
 
 ## Agent setup
 
-Agents can use an operator-issued API key or, when enabled, OAuth with a
-client ID metadata document (CIMD). Both use the same local pairing and session
-approvals.
+Agents connect with OAuth, identified by a client ID metadata document (CIMD).
+There are no API keys.
 
-### OAuth
-
-The operator sets `BANANABROWSE_OAUTH_ENABLED=true` and restarts the service.
 Configure an MCP client that supports client ID metadata documents with
-**`https://<server>/mcp`**, without an API key or pre-registered client
-credentials. The client identifies itself by the HTTPS URL of its metadata
-document and opens a BananaBrowse authorization page:
+**`https://<server>/mcp`**, without pre-registered client credentials. The
+client identifies itself by the HTTPS URL of its metadata document and opens a
+BananaBrowse authorization page:
 
 1. Open the BananaBrowse extension window and click **Pair an agent**.
 2. Enter its code on the authorization page and click **Connect**.
@@ -115,21 +111,8 @@ access.
 
 See [OAuth configuration and token lifecycle](bananabrowse-mcp/README.md#oauth-with-client-id-metadata-documents).
 
-### API keys
-
-Agents authenticate with an API key at `https://<server>/mcp/<agent-id>`. The
-operator generates the key and adds one line to the service environment:
-
-```sh
-node bananabrowse-mcp/dist/bananabrowse-mcp/admin.js agent-key atlas "Atlas" https://atlas.example
-# prints the key once, plus:
-# BANANABROWSE_AGENT_ATLAS="Atlas|https://atlas.example/|sha256:<hex>"
-```
-
-Restart the service after changing agents. Configure the agent's MCP client
-with an HTTP transport, the URL above and `Authorization: Bearer <key>`. Allow
-long tool calls (about 600 s) because pairing, session approval and help requests
-wait for a person.
+Use an HTTP transport and allow long tool calls (about 600 s) because pairing,
+session approval and help requests wait for a person.
 
 Clients must support MCP **form elicitation** to pair, open sessions, request
 human help, or approve tab closures. These prompts now appear in the MCP
@@ -231,9 +214,9 @@ Firefox 153+ native API requirement and full RDP/restart gate.
 - A browser registers itself with a non-extractable P-256 key. A rotating,
   key-bound refresh token yields 10-minute access tokens for the WebSocket.
   Registration alone grants nothing.
-- Pairing requires a code shown in the browser plus explicit MCP form acceptance of the
-  agent. API-key agent names are operator-configured; OAuth clients show the
-  website hosting their metadata document and a self-reported name. Every new session needs
+- Pairing requires a code shown in the browser plus explicit approval of the
+  agent. OAuth clients show the website hosting their metadata document, a
+  self-reported name and where access will be sent. Every new session needs
   another MCP approval; OAuth bootstrap and browser OS permissions stay local.
 - Agents only ever see their own browsers, sessions and tabs. Unknown and
   foreign IDs both return `NOT_FOUND`.

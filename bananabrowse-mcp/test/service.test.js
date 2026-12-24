@@ -1,18 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  start,
-  paired,
-  FakeExtension,
-  DESCRIPTION,
-  AGENT_KEY,
-  OTHER_KEY,
-  THIRD_KEY,
-  delay,
-  ORIGIN,
-} from './helpers.js';
-import { parseAgents, loadConfig } from '../config.js';
-import { hash } from '../store.js';
+import { start, paired, FakeExtension, DESCRIPTION, delay, ORIGIN } from './helpers.js';
+import { loadConfig } from '../config.js';
 import { tools, INSTRUCTIONS } from '../mcp.js';
 
 const page = (key, extra = {}) => ({ key, title: `Page ${key}`, url: `https://example.test/${key}`, ...extra });
@@ -46,26 +35,6 @@ test('public metadata and the 32-tool catalogue', async (t) => {
   assert.equal(tools.length, 32);
 });
 
-test('agent authentication uses the path ID and a hashed bearer key', async (t) => {
-  const fixture = await start();
-  t.after(() => fixture.close());
-  const post = (path, key) =>
-    fetch(`${fixture.base}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    });
-
-  assert.equal((await post('/mcp/atlas', AGENT_KEY)).status, 200);
-  assert.equal((await post('/mcp/atlas', OTHER_KEY)).status, 401);
-  assert.equal((await post('/mcp/nobody', AGENT_KEY)).status, 401);
-  assert.equal((await post('/mcp/atlas', '')).status, 401);
-});
-
 test('agent guidance explains task ownership, retry-safe recovery, probes and capabilities', () => {
   const descriptions = Object.fromEntries(tools.map((tool) => [tool.name, tool.description]));
   assert.match(INSTRUCTIONS, /One group per task/);
@@ -88,24 +57,12 @@ test('agent guidance explains task ownership, retry-safe recovery, probes and ca
   assert.match(descriptions.evaluate_script, /return_as:"artifact"/);
 });
 
-test('agent configuration parses env entries and rejects malformed ones', () => {
-  const agents = parseAgents({
-    BANANABROWSE_AGENT_BANANA_CLAW: `Banana Claw|https://banana.example|sha256:${hash('k'.repeat(20))}`,
-  });
-  assert.deepEqual([...agents.keys()], ['banana-claw']);
-  assert.equal(agents.get('banana-claw').url, 'https://banana.example/');
-  assert.throws(() => parseAgents({ BANANABROWSE_AGENT_X: 'X|' }), /INVALID_AGENT_CONFIG/);
-  assert.throws(() => parseAgents({ BANANABROWSE_AGENT_X: 'X||md5:abc' }), /INVALID_AGENT_CONFIG/);
-  assert.throws(
-    () => parseAgents({ BANANABROWSE_AGENT_X: `X|javascript:alert(1)|sha256:${'0'.repeat(64)}` }),
-    /INVALID_AGENT_CONFIG/,
-  );
+test('configuration normalizes protected origins', () => {
   const config = loadConfig({
     BANANABROWSE_ORIGIN: 'https://da.example',
     BANANABROWSE_PROTECTED_ORIGINS: 'https://idp.example/x, https://a.example',
   });
   assert.deepEqual(config.protectedOrigins, ['https://da.example', 'https://idp.example', 'https://a.example']);
-  assert.equal(config.agents.size, 0);
 });
 
 test('browser registration, key-bound token refresh and rotated-token reuse revocation', async (t) => {
@@ -191,7 +148,7 @@ test('pairing: extension code, MCP approval, decline and non-enumeration', async
   );
   assert.ok(Date.parse(listed.last_seen) >= Date.parse(listed.paired_at));
   await assert.rejects(agent.call('pair_browser', { code: 'ZZZZ-ZZZZ' }), /PAIRING_UNAVAILABLE/);
-  const other = await fixture.mcp('orion', OTHER_KEY);
+  const other = await fixture.mcp('orion');
   let decline;
   let prompted;
   const ready = new Promise((resolve) => {
@@ -208,11 +165,11 @@ test('pairing: extension code, MCP approval, decline and non-enumeration', async
   const declined = other.call('pair_browser', { code });
   await ready;
   // A competing agent cannot hijack a proposal already shown to the user.
-  const third = await fixture.mcp('vega', THIRD_KEY);
+  const third = await fixture.mcp('vega');
   await assert.rejects(third.call('pair_browser', { code }), /PAIRING_UNAVAILABLE/);
   decline({ action: 'decline' });
   await assert.rejects(declined, /ACTION_DECLINED/);
-  assert.deepEqual(await other.call('list_browsers'), []);
+  assert.equal(fixture.store.paired('orion', extension.browser_id), false);
   extension.close();
 });
 
@@ -253,7 +210,7 @@ test('sessions: offline fails fast, approval creates a session with server-issue
     [request.purpose, request.title, request.urls, request.agent.id],
     ['Compare flights', 'Flights', ['https://example.test/1'], 'atlas'],
   );
-  assert(request.agent.color && request.agent.url === 'https://atlas.example/');
+  assert(request.agent.color && request.agent.url === 'https://atlas.example');
   const session = await pending;
   assert.equal(session.session_id, created.session_id);
   assert.match(session.session_id, /^s[0-9a-z]+$/);
@@ -468,7 +425,7 @@ test('page operations use the ready/execute handshake and stay caller-scoped', a
     agent.call('navigate', { tab_id: tab, url: 'https://control.test/', description: DESCRIPTION }),
     /HANDOFF_REQUIRED/,
   );
-  const other = await fixture.mcp('orion', OTHER_KEY);
+  const other = await fixture.mcp('orion');
   await assert.rejects(other.call('get_text', { tab_id: tab, description: DESCRIPTION }), /NOT_FOUND/);
   await assert.rejects(other.call('list_tabs', { session_id: session.session_id }), /NOT_FOUND/);
   await assert.rejects(other.call('end_session', { session_id: session.session_id }), /NOT_FOUND/);
@@ -724,8 +681,9 @@ test('end_session, pairing revocation and forgetting the browser end sessions an
   const two = await pending;
   extension.send({ type: 'pairing.revoke', agent_id: 'atlas' });
   await extension.next('session.end', (m) => m.session_id === two.session_id);
-  assert.deepEqual(await agent.call('list_browsers'), []);
-  assert.deepEqual(await agent.call('list_sessions'), []);
+  // Removing an OAuth identity's last pairing revokes the identity itself.
+  await assert.rejects(agent.call('list_browsers'), /NOT_AUTHORIZED/);
+  assert.deepEqual(fixture.store.sessionsForAgent('atlas'), []);
 
   extension.send({ type: 'browser.forget' });
   const closed = await extension.closed;
@@ -814,7 +772,7 @@ test('re-pairing a same-named browser gets a unique name; agents unpair stale br
     ],
   );
   // Other agents' pairings and unknown IDs are indistinguishable.
-  const other = await fixture.mcp('orion', OTHER_KEY);
+  const other = await fixture.mcp('orion');
   await assert.rejects(other.call('unpair_browser', { browser_id: old.extension.browser_id }), /NOT_FOUND/);
   assert.deepEqual(await fresh.agent.call('unpair_browser', { browser_id: old.extension.browser_id }), {
     browser_id: old.extension.browser_id,
@@ -839,8 +797,8 @@ test('paired browsers offline for 30 days are removed with their pairings and se
   assert.deepEqual(fixture.store.sweep().browsers, []);
   now += 2 * 86_400_000;
   assert.deepEqual(fixture.store.sweep().browsers, [extension.browser_id]);
-  assert.deepEqual(await agent.call('list_browsers'), []);
   assert.deepEqual(fixture.store.listPairings(), []);
+  await assert.rejects(agent.call('list_browsers'), /NOT_AUTHORIZED/);
 });
 
 test('approved groups announced before commit survive; unknown groups are reported for cleanup', async (t) => {

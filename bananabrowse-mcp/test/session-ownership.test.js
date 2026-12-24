@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tools } from '../mcp.js';
 import { hash } from '../store.js';
 import { OPERATIONS } from '../../shared/protocol.js';
-import { start, paired, DESCRIPTION, OTHER_KEY, delay } from './helpers.js';
+import { start, paired, DESCRIPTION, delay } from './helpers.js';
 
 const page = (key) => ({ key, title: `Page ${key}`, url: `https://example.test/${key}` });
 const requestArgs = (browserId, purpose = 'Task-owned browsing') => ({
@@ -98,7 +98,7 @@ test("tasks sharing agent credentials cannot operate on or end each other's grou
   }
   assert.equal(fixture.store.sessionAccessHash(first.session_id), hash(first.session_token));
 
-  const foreignAgent = await fixture.mcp('orion', OTHER_KEY);
+  const foreignAgent = await fixture.mcp('orion');
   await assert.rejects(
     foreignAgent.rawCall('list_tabs', { session_id: first.session_id, session_token: first.session_token }),
     { code: 'NOT_FOUND' },

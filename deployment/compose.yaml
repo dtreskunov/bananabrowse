@@ -9,7 +9,7 @@ services:
       BANANABROWSE_BIND: 0.0.0.0
       BANANABROWSE_DB: /var/lib/bananabrowse/bananabrowse.db
       BANANABROWSE_PROTECTED_ORIGINS: "${BANANABROWSE_PROTECTED_ORIGINS:-}"
-    # Agent entries (BANANABROWSE_AGENT_<ID>) live in a private, gitignored env file.
+    # Optional private settings live in a gitignored env file.
     env_file:
       - path: ./bananabrowse.env
         required: false

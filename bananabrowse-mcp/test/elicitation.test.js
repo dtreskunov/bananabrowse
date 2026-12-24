@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ask } from '../elicitation.js';
-import { start, paired, FakeExtension, AGENT_KEY, OTHER_KEY, DESCRIPTION, delay } from './helpers.js';
+import { CancelledNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { start, paired, FakeExtension, DESCRIPTION, delay } from './helpers.js';
 
 const page = (key) => ({ key, title: `Synthetic page ${key}`, url: `https://example.test/${key}` });
 function pendingPrompt(agent) {
@@ -10,13 +11,18 @@ function pendingPrompt(agent) {
   const ready = new Promise((resolve) => {
     started = resolve;
   });
+  // Record cancellations directly: SDK 1.32.1 clients ignore cancellation of request ID 0.
+  const cancelled = new Set();
+  agent.client.setNotificationHandler(CancelledNotificationSchema, (notification) => {
+    cancelled.add(notification.params.requestId);
+  });
   agent.onElicitation((request, extra) => {
-    started({ request: request.params, signal: extra.signal });
+    started({ request: request.params, requestId: extra.requestId });
     return new Promise((resolve) => {
       answer = resolve;
     });
   });
-  return { ready, answer: (result) => answer(result) };
+  return { ready, cancelled, answer: (result) => answer(result) };
 }
 async function session(fixture) {
   const { agent, extension } = await paired(fixture);
@@ -58,7 +64,7 @@ test('unsupported clients and older extensions fail before showing a local appro
   await extension.register();
   await extension.connect();
   const code = await extension.pairingCode();
-  const unsupported = await fixture.mcp('atlas', undefined, { elicitation: false });
+  const unsupported = await fixture.mcp('atlas', { elicitation: false });
   await assert.rejects(unsupported.call('pair_browser', { code }), { code: 'ELICITATION_UNSUPPORTED' });
   const supported = await fixture.mcp();
   await assert.rejects(
@@ -82,9 +88,9 @@ test('session consent carries the cleanup choice and retry recovery does not pro
   assert.equal(request.mcp_elicitation, true);
   assert.equal(request.close_on_completion, false);
   const result = await call;
-  assert.equal(agent.prompts.length, 2);
+  assert.equal(agent.prompts.length, 1);
   assert.deepEqual(await agent.rawCall('request_session', args), result);
-  assert.equal(agent.prompts.length, 2);
+  assert.equal(agent.prompts.length, 1);
   assert(!JSON.stringify(agent.prompts).includes(result.session_token));
   assert(!JSON.stringify(agent.prompts).includes(args.request_key));
 });
@@ -194,10 +200,11 @@ test('MCP sessions are agent-bound and browser disconnect aborts a pending sessi
   t.after(() => fixture.close());
   const { agent, extension } = await paired(fixture);
   const transportId = agent.client.transport.sessionId;
-  const foreign = await fetch(`${fixture.base}/mcp/orion`, {
+  await fixture.mcp('orion');
+  const foreign = await fetch(`${fixture.base}/mcp`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${OTHER_KEY}`,
+      Authorization: `Bearer ${fixture.tokens.get('orion')}`,
       'Mcp-Session-Id': transportId,
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
@@ -207,11 +214,11 @@ test('MCP sessions are agent-bound and browser disconnect aborts a pending sessi
   assert.equal(foreign.status, 404);
   const prompt = pendingPrompt(agent);
   const call = agent.call('request_session', { browser_id: extension.browser_id, purpose: 'Disconnect test' });
-  const { signal } = await prompt.ready;
+  const { requestId } = await prompt.ready;
   extension.close();
   await assert.rejects(call, { code: 'BROWSER_OFFLINE' });
   await delay(20);
-  assert.equal(signal.aborted, true);
+  assert(prompt.cancelled.has(requestId));
   prompt.answer({ action: 'accept', content: { close_on_completion: true } });
   assert.equal(fixture.store.sessionsForAgent('atlas').length, 0);
 });
@@ -226,10 +233,10 @@ test('session consent expiry aborts the form and never dispatches browser work',
     purpose: 'Expire synthetic consent',
     timeout_seconds: 1,
   });
-  const { signal } = await prompt.ready;
+  const { requestId } = await prompt.ready;
   await assert.rejects(call, { code: 'COMMAND_EXPIRED' });
   await delay(20);
-  assert.equal(signal.aborted, true);
+  assert(prompt.cancelled.has(requestId));
   assert.equal(fixture.hub.sessionRequests.size, 0);
   assert.equal(
     extension.messages.some((message) => message.type === 'session.request'),
@@ -277,10 +284,10 @@ test('ending an MCP transport session removes its old ID and permits a fresh cli
   const transport = agent.client.transport;
   const id = transport.sessionId;
   await transport.terminateSession();
-  const response = await fetch(`${fixture.base}/mcp/atlas`, {
+  const response = await fetch(`${fixture.base}/mcp`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${AGENT_KEY}`,
+      Authorization: `Bearer ${fixture.tokens.get('atlas')}`,
       'Mcp-Session-Id': id,
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',

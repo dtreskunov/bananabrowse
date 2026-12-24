@@ -1,14 +1,14 @@
 import { readFileSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { AGENT_ID_PATTERN, serviceOrigin, validName } from '../shared/protocol.js';
+import { serviceOrigin } from '../shared/protocol.js';
 import { Fault, requireValue } from './errors.js';
 
 type Env = Record<string, string | undefined>;
+/** An OAuth identity; `url` is the origin hosting its client metadata document. */
 export interface Agent {
   id: string;
   name: string;
-  url: string | null;
-  key_hash: string | null;
+  url: string;
 }
 export interface Config {
   origin: string;
@@ -17,9 +17,7 @@ export interface Config {
   db: string;
   artifacts?: string | null;
   protectedOrigins: string[];
-  agents: Map<string, Agent>;
   pairingSecret: string | null;
-  oauthEnabled?: boolean;
   fetchClientMetadata?: (url: URL) => Promise<unknown>;
   now?: () => number;
 }
@@ -36,43 +34,6 @@ function secret(env: Env, name: string): string | null {
   const value = env[name] || undefined;
   requireValue(value === undefined || (value.length >= 32 && value.length <= 4096), 'WEAK_SECRET');
   return value || null;
-}
-
-export function agentIdFromVariable(name: string): string {
-  return name.slice('BANANABROWSE_AGENT_'.length).toLowerCase().replaceAll('_', '-');
-}
-
-/** Parses `BANANABROWSE_AGENT_<ID>="Name|https://homepage|sha256:<hex>"` entries. */
-export function parseAgents(env: Env): Map<string, Agent> {
-  const agents = new Map<string, Agent>();
-  for (const [variable, raw] of Object.entries(env)) {
-    if (!variable.startsWith('BANANABROWSE_AGENT_')) continue;
-    const id = agentIdFromVariable(variable);
-    requireValue(AGENT_ID_PATTERN.test(id), 'INVALID_AGENT_ID');
-    const parts = String(raw).split('|');
-    requireValue(parts.length === 3, 'INVALID_AGENT_CONFIG');
-    const [name, homepage, digest] = parts.map((part) => part.trim());
-    requireValue(validName(name), 'INVALID_AGENT_CONFIG');
-    let url: string | null = null;
-    if (homepage) {
-      try {
-        const parsed = new URL(homepage);
-        requireValue(
-          ['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password,
-          'INVALID_AGENT_CONFIG',
-        );
-        url = parsed.href;
-      } catch (error) {
-        if (error instanceof Fault) throw error;
-        throw new Fault('INVALID_AGENT_CONFIG');
-      }
-    }
-    const match = /^sha256:([0-9a-f]{64})$/.exec(digest!);
-    requireValue(match, 'INVALID_AGENT_CONFIG');
-    requireValue(!agents.has(id), 'DUPLICATE_AGENT_ID');
-    agents.set(id, { id, name, url, key_hash: match[1]! });
-  }
-  return agents;
 }
 
 export function loadConfig(env: Env = process.env): Config {
@@ -99,10 +60,6 @@ export function loadConfig(env: Env = process.env): Config {
   }
   const db = env.BANANABROWSE_DB || './data/bananabrowse.db';
   const artifacts = env.BANANABROWSE_ARTIFACTS_DIR || (db === ':memory:' ? null : join(dirname(db), 'artifacts'));
-  requireValue(
-    !env.BANANABROWSE_OAUTH_ENABLED || ['true', 'false'].includes(env.BANANABROWSE_OAUTH_ENABLED),
-    'INVALID_OAUTH_CONFIG',
-  );
   return {
     origin,
     bind: env.BANANABROWSE_BIND || '127.0.0.1',
@@ -110,8 +67,6 @@ export function loadConfig(env: Env = process.env): Config {
     db,
     artifacts,
     protectedOrigins: [...new Set(protectedOrigins)],
-    agents: parseAgents(env),
     pairingSecret: secret(env, 'BANANABROWSE_PAIRING_SECRET'),
-    oauthEnabled: env.BANANABROWSE_OAUTH_ENABLED === 'true',
   };
 }

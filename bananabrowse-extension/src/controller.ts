@@ -35,7 +35,6 @@ interface Agent {
   name: string;
   url?: string | null;
   color?: GroupColor;
-  oauth_client?: boolean;
 }
 interface Candidate {
   groupId: number;
@@ -1268,7 +1267,6 @@ export class Controller {
         id: message.agent.id,
         name: String(message.agent.name).slice(0, 80),
         url: message.agent.url || null,
-        ...(message.agent.oauth_client === true ? { oauth_client: true } : {}),
       },
       ...(typeof message.redirect_uri === 'string' &&
       message.redirect_uri.length <= 2048 &&

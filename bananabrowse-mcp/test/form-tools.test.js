@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { start, paired, DESCRIPTION, OTHER_KEY } from './helpers.js';
+import { start, paired, DESCRIPTION } from './helpers.js';
 import { compactResult, resultBytes } from '../../shared/results.js';
 
 test('snapshot budgets retain ranked form controls before repetitive page text', () => {
@@ -76,7 +76,7 @@ test('discovery and ambiguity carry bounded actionable refs without bypassing au
     assert(error.details.hint.includes('find_elements'));
     return true;
   });
-  const foreign = await fixture.mcp('orion', OTHER_KEY);
+  const foreign = await fixture.mcp('orion');
   await assert.rejects(foreign.call('find_elements', { tab_id, text: 'Next', description: DESCRIPTION }), /NOT_FOUND/);
 });
 

@@ -2,7 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const https = require('node:https');
 const http = require('node:http');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { execFileSync } = require('node:child_process');
@@ -13,7 +13,8 @@ const localRequire = createRequire(path.join(root, 'bananabrowse-mcp/package.jso
 const { Client } = localRequire('@modelcontextprotocol/sdk/client/index.js');
 const { ElicitRequestSchema } = localRequire('@modelcontextprotocol/sdk/types.js');
 const { StreamableHTTPClientTransport } = localRequire('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const AGENT_KEY = 'bb_browser-fixture-key-0123456789abcdef';
+const CLIENT_ID = 'https://atlas.example/client.json';
+const REDIRECT = 'https://atlas.example/callback';
 const description = 'Operate only this explicitly approved disposable browser fixture page';
 
 /** Real v6 service over TLS (CA-signed for Firefox), a disposable page server and an MCP client. */
@@ -93,23 +94,15 @@ async function startService(directory) {
   await new Promise((resolve) => tls.listen(0, '127.0.0.1', resolve));
   const origin = `https://127.0.0.1:${tls.address().port}`;
   const store = new Store(':memory:');
-  const agents = new Map([
-    [
-      'atlas',
-      {
-        id: 'atlas',
-        name: 'Atlas',
-        url: 'https://atlas.example/',
-        key_hash: createHash('sha256').update(AGENT_KEY).digest('hex'),
-      },
-    ],
-  ]);
   app = createApp(store, {
     origin,
     protectedOrigins: [origin, 'https://control.test'],
     bind: '127.0.0.1',
     port: 0,
-    agents,
+    fetchClientMetadata: async (url) =>
+      url.href === CLIENT_ID
+        ? { client_id: CLIENT_ID, client_name: 'Atlas', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }
+        : undefined,
   });
   const address = await app.listen();
   const pages = http.createServer(async (req, res) => {
@@ -124,7 +117,7 @@ async function startService(directory) {
   await new Promise((resolve) => pages.listen(0, '127.0.0.1', resolve));
   const pageUrl = `http://127.0.0.1:${pages.address().port}/`;
   const clients = [];
-  const mcp = async () => {
+  const mcp = async (accessToken) => {
     const prompts = [];
     const waiters = [];
     const client = new Client(
@@ -142,8 +135,8 @@ async function startService(directory) {
         }),
     );
     await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp/atlas`), {
-        requestInit: { headers: { Authorization: `Bearer ${AGENT_KEY}` } },
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
       }),
     );
     clients.push(client);
@@ -195,13 +188,60 @@ async function startService(directory) {
     };
     return { client, raw, call, nextPrompt };
   };
+  /**
+   * Runs Atlas's OAuth bootstrap with a pairing code from the extension window. Resolves with a
+   * connected MCP client once the person approves the pairing card in the extension.
+   */
+  const authorize = async (code) => {
+    const base = `http://127.0.0.1:${address.port}`;
+    const verifier = randomBytes(32).toString('base64url');
+    const params = new URLSearchParams({
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT,
+      response_type: 'code',
+      code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    });
+    const page = await fetch(`${base}/oauth/authorize?${params}`);
+    if (page.status !== 200) throw new Error(`Authorization page failed: ${page.status}`);
+    const html = await page.text();
+    const response = await fetch(`${base}/oauth/authorize`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: origin,
+        Cookie: page.headers.get('set-cookie').split(';')[0],
+      },
+      body: new URLSearchParams({
+        request_id: /name="request_id" value="([^"]+)"/.exec(html)[1],
+        csrf: /name="csrf" value="([^"]+)"/.exec(html)[1],
+        decision: 'approve',
+        code,
+      }),
+    });
+    const authorizationCode = new URL(response.headers.get('location')).searchParams.get('code');
+    if (!authorizationCode) throw new Error('Authorization was declined');
+    const token = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        grant_type: 'authorization_code',
+        code: authorizationCode,
+        code_verifier: verifier,
+        redirect_uri: REDIRECT,
+      }),
+    });
+    return mcp((await token.json()).access_token);
+  };
   return {
     origin,
     ca,
     app,
     store,
     pageUrl,
-    mcp,
+    authorize,
     description,
     async close() {
       if (this.closed) return;

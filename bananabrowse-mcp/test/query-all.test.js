@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { start, paired, DESCRIPTION, AGENT_KEY, OTHER_KEY } from './helpers.js';
+import { start, paired, DESCRIPTION } from './helpers.js';
 import { resultBytes } from '../../shared/results.js';
 
 const extracted = (rows) => ({
@@ -51,7 +51,7 @@ test('query_all uses normal authority, validation, capabilities and error projec
   );
   await assert.rejects(call({ description: ' ' }), /INVALID_ARGUMENTS/);
   await assert.rejects(call({ tab_id: session.tabs[1].tab_id }), /CAPABILITY_UNAVAILABLE/);
-  const foreign = await fixture.mcp('orion', OTHER_KEY);
+  const foreign = await fixture.mcp('orion');
   await assert.rejects(foreign.call('query_all', { tab_id, ...args }), /NOT_FOUND/);
   assert.equal(commands, beforeInvalid);
   await assert.rejects(call({ selector: '.ambiguous' }), (error) => {
@@ -100,15 +100,15 @@ test('query_all artifacts preserve JSON, integrity, source and agent isolation',
   assert.equal(stored.artifact.sha256, createHash('sha256').update(body).digest('hex'));
   const meta = fixture.hub.artifacts.list('atlas')[0];
   assert.equal(meta.source, 'query_all');
-  const path = `/mcp/atlas?artifact=${stored.artifact.artifact_id}`;
+  const path = `/mcp?artifact=${stored.artifact.artifact_id}`;
   const download = await fetch(`${fixture.base}${path}`, {
-    headers: { Authorization: ['Bearer', AGENT_KEY].join(' ') },
+    headers: { Authorization: ['Bearer', fixture.tokens.get('atlas')].join(' ') },
   });
 
   assert.equal(await download.text(), body);
   assert.equal(download.headers.get('x-content-sha256'), stored.artifact.sha256);
   assert.equal((await fetch(`${fixture.base}${path}`)).status, 401);
-  const foreign = await fixture.mcp('orion', OTHER_KEY);
+  const foreign = await fixture.mcp('orion');
   await assert.rejects(foreign.call('read_artifact', { artifact_id: stored.artifact.artifact_id }), /NOT_FOUND/);
   await assert.rejects(
     agent.call('query_all', { tab_id, ...args, selector: '.invalid-result', return_as: 'artifact' }),

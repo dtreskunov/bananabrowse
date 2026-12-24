@@ -17,10 +17,10 @@ re-register and agents re-pair.
 
 | Component | Role |
 | --- | --- |
-| BananaBrowse server | MCP endpoint per agent, browser registration/token endpoint, WSS hub, SQLite store |
+| BananaBrowse server | OAuth-protected MCP endpoint, browser registration/token endpoint, WSS hub, SQLite store |
 | Extension window | Single-instance popup window. Owns the WebSocket, controller, tab/group reconciliation and all UI |
 | Extension background | Thin: toolbar click, tab context menu, notification click, optional open-at-startup. Focuses/opens the window |
-| Agent | MCP client authenticated by API key at `/mcp/<agent-id>` or OAuth access token at `/mcp` |
+| Agent | MCP client authenticated by an OAuth access token at `/mcp` |
 
 The extension only works while its window is open. Everything that drives tabs
 runs in the window document, so closing the window ends the connection by
@@ -28,19 +28,7 @@ construction and Chrome service-worker lifetime is irrelevant.
 
 ## 3. Identity and trust
 
-**Agents** are configured in `.env`, one variable per agent:
-
-```sh
-BANANABROWSE_AGENT_ATLAS="Atlas|https://atlas.example|sha256:<hex of API key>"
-```
-
-The agent ID (`atlas`, `[a-z0-9-]{1,32}`) is operator-chosen, human-readable,
-and appears in the MCP path. Only key hashes are stored;
-`admin.js agent-key <id> "<Name>" [homepage]` generates a key and prints the env
-line. Removing an agent from `.env` revokes
-its pairings and sessions.
-
-With `BANANABROWSE_OAUTH_ENABLED=true`, public clients authenticate at `/mcp`
+**Agents** are OAuth public clients. They authenticate at `/mcp`
 using authorization-code OAuth with PKCE S256. A client's `client_id` is the
 HTTPS URL of its client ID metadata document (CIMD); the server fetches it from
 public addresses only and accepts only the redirect URIs it lists. The
@@ -57,8 +45,8 @@ client have separate identities. Each identity can pair multiple browsers
 via `pair_browser`; tokens cover that identity's pairings, not one browser.
 Removing one pairing preserves its other browsers; removing the last revokes
 the identity and its codes, grants and tokens. Cached client metadata,
-identities and hashed credentials persist in additive schema-6 tables. API keys
-are never issued to OAuth identities.
+identities and hashed credentials persist in additive schema-6 tables. There
+are no API keys or operator-configured agents.
 
 **Browsers** self-register. Anyone who can reach the server can register a
 browser (rate-limited); a registered browser has no authority until paired.
@@ -84,13 +72,15 @@ One server per extension install. Changing the server domain wipes the identity
 
 1. In the window, the user clicks **Pair an agent**. The extension shows an
    8-character code (`K7MP-4QTX`, 40 bits, 5-minute expiry, single use).
-2. The user gives the code to their agent, which calls `pair_browser({code})`.
-3. The window shows the agent name and homepage (operator-configured for API-key
-   agents; for OAuth clients, the metadata host with a self-reported name):
+2. The user enters the code on the OAuth authorization page (first browser) or
+   gives it to an authorized agent, which calls `pair_browser({code})`.
+3. The window shows the agent's metadata host with its self-reported name (and,
+   during authorization, where access will be sent):
    "Atlas (atlas.example) wants to use Bob's Firefox on Mac". **Approve** /
    **Decline**.
 4. The pairing persists until revoked in the window (Settings → Paired agents)
-   or by the operator CLI.
+   or by the operator CLI. Revoking an identity's last pairing revokes the
+   identity and its tokens.
 
 The code is only an invitation. For `pair_browser`, an MCP form acceptance is
 the trust decision; the MCP client is responsible for showing it to the correct
@@ -102,14 +92,14 @@ are stored as keyed hashes, never logged, and guessing is rate-limited per agent
 
 IDs are short, prefixed, never reused, server-global base-36 counters: `b7`
 (browser), `s12` (session), `g12` (tab group), `t41` (tab). Agents use their
-configured or server-generated OAuth ID. IDs are not authority: every lookup is scoped to the calling
+server-generated OAuth ID. IDs are not authority: every lookup is scoped to the calling
 agent's pairings and session/tab operations additionally require a private
 task capability. Unknown/foreign IDs and incorrect capabilities return the same
 `NOT_FOUND`.
 
 | Entity | Fields | Notes |
 | --- | --- | --- |
-| `agent` | `id`, `name`, `url?` | From `.env` |
+| `agent` | `id`, `name`, `url` | OAuth identity; `url` is the client ID's origin |
 | `browser` | `id`, `name`, `public_key`, `last_seen` | `name` is user-editable in the window |
 | `pairing` | `agent_id`, `browser_id`, `created_at` | Persistent until revoked |
 | `agent_session` | `id`, `agent_id`, `browser_id`, `tab_group_id`, `purpose`, `expires_at` | 1:1 with a tab group |
@@ -234,7 +224,7 @@ count, and one system notification is shown. Clicking the notification focuses t
 window and the target tab. Clicking or dismissing never means Done. Firefox
 notifications have no buttons, so all decisions happen in the window.
 
-## 7. MCP surface (`/mcp/<agent-id>` with API keys, `/mcp` with OAuth)
+## 7. MCP surface (`/mcp`)
 
 29 tools: the 13 below plus the 16 page operations.
 
@@ -288,9 +278,8 @@ and survive restarts; artifacts of agents removed from the config are pruned.
 Requires extension 6.1.0+; older extensions get `CAPABILITY_UNAVAILABLE` with
 `required_extension_version` before dispatch.
 
-`GET|HEAD|DELETE /mcp/<agent-id>?artifact=<artifact_id>` uses the same bearer
-key as MCP; OAuth identities use `/mcp?artifact=<artifact_id>` and their access
-token instead. The artifact rides on the exact MCP path so credential proxies that
+`GET|HEAD|DELETE /mcp?artifact=<artifact_id>` uses the same OAuth access token
+as MCP. The artifact rides on the exact MCP path so credential proxies that
 match the path exactly (OneCLI ignores the query string) cover it too. A foreign
 or expired ID is `404`. Downloads carry `Content-Disposition: attachment`,
 `X-Content-SHA256` and an `ETag`; the service's CSP/`nosniff`/`no-store` headers

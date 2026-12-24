@@ -24,8 +24,7 @@ export function Requests({ snapshot }: { snapshot: Snapshot }) {
             <Dot color="grey" />
             Pair with {proposal.agent.name}?
           </h2>
-          {proposal.agent.url && <p class="muted">{hostOf(proposal.agent.url)}</p>}
-          {proposal.agent.oauth_client && (
+          {proposal.agent.url && (
             <p>
               {hostOf(proposal.agent.url)} publishes this app's identity; its name is self-reported by that site.
               {proposal.redirect_uri && <> Access will be sent to {redirectTarget(proposal.redirect_uri)}.</>} Approve

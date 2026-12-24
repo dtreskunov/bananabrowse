@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
 import {
   ARTIFACT_ID_PATTERN,
   ARTIFACT_TEXT_MIME,
@@ -12,7 +11,7 @@ import {
   validName,
   type Wire,
 } from '../shared/protocol.js';
-import { token, hash, type Store } from './store.js';
+import { token, type Store } from './store.js';
 import { Hub } from './hub.js';
 import { McpSessions } from './mcp.js';
 import type { Agent, Config } from './config.js';
@@ -67,16 +66,11 @@ function sendArtifact(res: ServerResponse, hub: Hub, agent: Agent, id: string, m
   });
   res.end(method === 'HEAD' ? undefined : data);
 }
-export function agentKeyMatches(agent: Agent | undefined, presented: unknown): boolean {
-  if (!agent?.key_hash || typeof presented !== 'string' || presented.length < 16 || presented.length > 512)
-    return false;
-  return timingSafeEqual(Buffer.from(hash(presented), 'hex'), Buffer.from(agent.key_hash, 'hex'));
-}
 
 export function createApp(store: Store, config: Config) {
   const hub = new Hub(store, config),
     now = config.now || Date.now;
-  const oauth = config.oauthEnabled ? new OAuth(store, config, hub) : null;
+  const oauth = new OAuth(store, config, hub);
   const mcpSessions = new McpSessions(hub);
   const challenges = new Map<string, { origin: string; expires_at: number }>(),
     rates = new RateLimiter(now);
@@ -123,14 +117,11 @@ export function createApp(store: Store, config: Config) {
       path = url.pathname,
       method = req.method,
       origin = req.headers.origin;
-    if (oauth && (await oauth.route(req, res, url))) return;
-    // Artifacts live at /mcp/<agent>?artifact=<id> so that credential proxies scoped to the exact MCP path also cover them.
+    if (await oauth.route(req, res, url)) return;
+    // Artifacts live at /mcp?artifact=<id> so that credential proxies scoped to the exact MCP path also cover them.
     const query = [...url.searchParams],
       artifactId = query.length === 1 && query[0][0] === 'artifact' ? query[0][1] : null;
-    requireValue(
-      !url.search || (/^\/mcp(?:\/|$)/.test(path) && ARTIFACT_ID_PATTERN.test(artifactId || '')),
-      'INVALID_ARGUMENTS',
-    );
+    requireValue(!url.search || (path === '/mcp' && ARTIFACT_ID_PATTERN.test(artifactId || '')), 'INVALID_ARGUMENTS');
     if (path === '/health' && method === 'GET') {
       json(res, 200, { service: 'bananabrowse', status: 'ok', version: SERVICE_VERSION, protocol_version: VERSION });
       return;
@@ -242,32 +233,29 @@ export function createApp(store: Store, config: Config) {
       json(res, 200, { browser_id: browser.id, refresh_token: refresh, ...hub.issueAccessToken(browser.id) });
       return;
     }
-    const mcp = /^\/mcp\/([a-z0-9-]{1,32})$/.exec(path);
-    if (mcp || (path === '/mcp' && oauth)) {
+    if (path === '/mcp') {
       const allowedMethod = artifactId
         ? ['GET', 'HEAD', 'DELETE'].includes(method!)
         : ['GET', 'POST', 'DELETE'].includes(method!);
-      if (mcp) requireValue(allowedMethod, 'METHOD_NOT_ALLOWED', 405);
       requireValue(!origin || origin === config.origin, 'NOT_AUTHORIZED', 403);
       const presented = /^Bearer ([^\s]+)$/.exec(req.headers.authorization || '')?.[1];
-      const agent = mcp ? hub.agents.get(mcp[1]) : oauth!.authenticate(presented);
-      const authorized = mcp ? agentKeyMatches(agent, presented) : Boolean(agent);
-      if (!authorized && !mcp)
+      const agent = oauth.authenticate(presented);
+      if (!agent)
         res.setHeader(
           'WWW-Authenticate',
           `Bearer resource_metadata="${config.origin}/.well-known/oauth-protected-resource/mcp", scope="mcp"${presented ? ', error="invalid_token"' : ''}`,
         );
-      requireValue(authorized, 'NOT_AUTHORIZED', 401);
+      requireValue(agent, 'NOT_AUTHORIZED', 401);
       requireValue(allowedMethod, 'METHOD_NOT_ALLOWED', 405);
       requireValue(activeMcp < 256, 'RATE_LIMITED', 429);
-      rates.take(`mcp:${agent!.id}`, 600);
+      rates.take(`mcp:${agent.id}`, 600);
       if (artifactId) {
-        sendArtifact(res, hub, agent!, artifactId, method);
+        sendArtifact(res, hub, agent, artifactId, method);
         return;
       }
       activeMcp++;
       try {
-        await mcpSessions.handle(req, res, method === 'POST' ? await body(req) : undefined, agent!);
+        await mcpSessions.handle(req, res, method === 'POST' ? await body(req) : undefined, agent);
       } finally {
         activeMcp--;
       }

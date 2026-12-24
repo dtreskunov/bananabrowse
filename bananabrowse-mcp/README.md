@@ -12,20 +12,16 @@ SQLite schema **6**. Node 22.13+ (built-in `node:sqlite`). See
 | `BANANABROWSE_BIND`, `BANANABROWSE_PORT` | Listen address, default `127.0.0.1:18792`; keep it behind a TLS proxy |
 | `BANANABROWSE_DB` | SQLite path, default `./data/bananabrowse.db`. A v5 or older DB is refused (`SCHEMA_VERSION_UNSUPPORTED`) |
 | `BANANABROWSE_PROTECTED_ORIGINS` | Comma-separated origins that sessions can never share or open, e.g. your identity provider. The service origin is always protected |
-| `BANANABROWSE_AGENT_<ID>` | One per agent: `"Name|https://homepage|sha256:<hex of API key>"`. `<ID>` becomes the lowercase agent ID (`_` → `-`), used in `/mcp/<agent-id>`. The homepage may be empty |
 | `BANANABROWSE_ARTIFACTS_DIR` | Artifact blobs (6.1), default `<dir of BANANABROWSE_DB>/artifacts`; created 0700, files 0600. Must be writable (systemd `ReadWritePaths`) |
 | `BANANABROWSE_PAIRING_SECRET` / `_FILE` | Optional HMAC key for in-memory pairing codes; random per process by default |
-| `BANANABROWSE_OAUTH_ENABLED` | `true` enables OAuth authorization-code flow for clients with client ID metadata documents at `/mcp`; default `false`. Existing API-key endpoints are unchanged |
 
-Changing configured agents requires a restart. Removing a configured agent deletes
-its pairings and sessions at startup. OAuth identities are stored in SQLite and
-do not require environment entries.
+Agents authenticate only with OAuth; identities are stored in SQLite and need no
+environment entries. There are no API keys.
 
 ## OAuth with client ID metadata documents
 
-Enable `BANANABROWSE_OAUTH_ENABLED=true`, rebuild and restart. Set the MCP client's
-server URL to `https://<server>/mcp`; no API key or pre-registered OAuth client is
-needed. Clients discover RFC 9728 protected-resource metadata from the `401`
+Set the MCP client's server URL to `https://<server>/mcp`; no pre-registered
+OAuth client is needed. Clients discover RFC 9728 protected-resource metadata from the `401`
 `WWW-Authenticate` challenge, then RFC 8414 authorization-server metadata, which
 advertises `client_id_metadata_document_supported`. There is no registration
 endpoint: the `client_id` is the HTTPS URL of the client's
@@ -92,8 +88,7 @@ token and authorization-code responses. Metadata, token and revocation
 endpoints support CORS; the MCP endpoint retains the service's same-origin policy
 when an `Origin` header is supplied. Server-side and native MCP clients are unaffected.
 
-OAuth artifact URLs use `/mcp?artifact=<id>` with the same OAuth access token.
-API-key clients continue to use `/mcp/<agent-id>?artifact=<id>` with their API key.
+Artifact URLs use `/mcp?artifact=<id>` with the same OAuth access token.
 
 ## Build and run
 
@@ -112,11 +107,10 @@ Rebuild after every update before restarting the service.
 
 ```sh
 export BANANABROWSE_DB=/var/lib/bananabrowse/bananabrowse.db
-node dist/bananabrowse-mcp/admin.js agent-key atlas "Atlas" https://atlas.example   # new key + env line (key shown once)
-node dist/bananabrowse-mcp/admin.js browsers                                        # registered browsers
-node dist/bananabrowse-mcp/admin.js browser-revoke b7                               # revoke a browser, its pairings and sessions
+node dist/bananabrowse-mcp/admin.js browsers                  # registered browsers
+node dist/bananabrowse-mcp/admin.js browser-revoke b7         # revoke a browser, its pairings and sessions
 node dist/bananabrowse-mcp/admin.js pairings
-node dist/bananabrowse-mcp/admin.js pairing-revoke atlas b7
+node dist/bananabrowse-mcp/admin.js pairing-revoke <agent> b7  # the last pairing also revokes the OAuth identity
 node dist/bananabrowse-mcp/admin.js sessions
 ```
 
@@ -133,9 +127,7 @@ disconnects revoked browsers.
 | `POST /api/browsers` | Self-registration `{name, key_id, public_key, nonce, signature}` → `browser_id`, refresh token, access token |
 | `POST /api/token` | Key-bound refresh `{browser_id, refresh_token, nonce, signature}` → rotated refresh token and a 10-minute access token |
 | `GET /extension` (WebSocket) | Browser connection: `hello` with access token → `challenge` → `proof` signed by the device key → `welcome` |
-| `POST /mcp/<agent-id>` | Streamable HTTP MCP, `Authorization: Bearer <key>`, stateless |
-| `GET`/`HEAD`/`DELETE /mcp/<agent-id>?artifact=<artifact_id>` | Download (`X-Content-SHA256`, `Content-Disposition: attachment`) or delete one of the agent's artifacts; same bearer key as MCP; foreign/expired IDs are `404` |
-| `GET /.well-known/oauth-protected-resource[/mcp]` | OAuth resource metadata (when OAuth is enabled) |
+| `GET /.well-known/oauth-protected-resource[/mcp]` | OAuth resource metadata |
 | `GET /.well-known/oauth-authorization-server` | OAuth issuer, endpoints, grants and PKCE metadata |
 | `GET`/`POST /oauth/authorize` | Browser authorization form and extension pairing approval |
 | `POST /oauth/token` | Form-encoded authorization-code exchange or refresh-token rotation |
